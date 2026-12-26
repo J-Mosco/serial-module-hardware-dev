@@ -1,0 +1,13 @@
+{
+  "name": "Serial module",
+  "what": "Plug-in card with 8 encoder ports",
+  "specs": {
+    "Size": "85 × 100 mm",
+    "Layers": "4",
+    "MCU": "STM32F411",
+    "FPGA": "MachXO2"
+  },
+  "prices_checked": "2026-12-24",
+  "repo": "https://github.com/J-Mosco/serial-module-hardware-dev",
+  "view": "https://j-mosco.github.io/serial-module-hardware-dev/"
+}
