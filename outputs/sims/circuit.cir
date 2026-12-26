@@ -1,0 +1,2172 @@
+* board: BiSS-C, 8 in use
+* SPICE models of the parts on this board. Behavioural: right voltages, currents and edges at the pins, nothing inside.
+* The subcircuit name is the part's value in KiCad, and its pins are the KiCad pin numbers, so parts connect themselves.
+* Parts with no model here are left out of the circuit sim. Numbers are typical datasheet values at 25 C unless noted.
+
+* ---- building blocks ----
+* output that drives s*vcc through r ohms while en=1, and draws from vcc only what it sources
+.subckt stage s en out vcc gnd r=15
+Bi i 0 V=V(en)*(V(s)*V(vcc,gnd)-V(out,gnd))/{r}
+Bh vcc out I=0.5*(V(i)+sqrt(V(i)*V(i)+1e-8*V(en)+1e-14))
+Bl out gnd I=0.5*(sqrt(V(i)*V(i)+1e-8*V(en)+1e-14)-V(i))
+.ends
+* two-pole edge with a 10-90% time of 3.36*tau, then a delay
+.subckt edge in out tau=3n td=1n
+Ra in a 1k
+Ca a 0 {tau/1k}
+Eb b 0 a 0 1
+Rb b c 1k
+Cb c 0 {tau/1k}
+Ed d 0 c 0 2
+Rd d e 50
+L1 e f {td*10}
+C1 f 0 {td/250}
+L2 f g {td*10}
+C2 g 0 {td/250}
+L3 g h {td*10}
+C3 h 0 {td/250}
+L4 h i {td*10}
+C4 i 0 {td/250}
+L5 i j {td*10}
+C5 j 0 {td/250}
+Rj j 0 50
+Eo out 0 j 0 1
+.ends
+* an edge with no delay
+.subckt fast in out tau=1n
+Ra in a 1k
+Ca a 0 {tau/1k}
+Eo out 0 a 0 1
+.ends
+* CMOS gate: threshold vt on in, output through r, cpd charged from vcc on every edge
+.subckt gate in en out vcc gnd vt=1.4 r=15 cpd=20p tau=1n
+Bx x 0 V=0.5+0.5*tanh((V(in,gnd)-{vt})*6)
+Xe x s fast tau={tau}
+Xo s en out vcc gnd stage r={r}
+Xp s en p vcc gnd stage r=60
+Cp p gnd {cpd}
+Ci in gnd 3p
+.ends
+
+* ---- RS-485 transceiver. TI SLLSF78B: 30 ohm total output resistance (fig 5-2), 10 ns edges, 20/40 ns delays, 0.8/1.7 mA quiescent ----
+.subckt THVD1420D 1 2 3 4 5 6 7 8
+Ben de 0 V=0.5+0.5*tanh((V(3,5)-1.4)*6)
+Bre re 0 V=0.5-0.5*tanh((V(2,5)-1.4)*6)
+Bd d 0 V=0.5+0.5*tanh((V(4,5)-1.4)*6)
+Xe d s edge tau=3n td=14n
+Bn sn 0 V=1-V(s)
+Xa s de 6 8 5 stage r=15
+Xb sn de 7 8 5 stage r=15
+Br r 0 V=0.5+0.5*tanh((V(6,7)+0.11)*60)
+Xr r q edge tau=1n td=34n
+Xo q re 1 8 5 stage r=40
+Bq 8 5 I=(0.0008*V(re)+0.0009*V(de))*tanh(V(8,5))
+Ra 6 5 96k
+Rb 7 5 96k
+Ca 6 5 8p
+Cb 7 5 8p
+.ends
+
+* ---- level shifter. TI SCES515N: Cpd 21 pF ----
+.subckt SN74LVC1T45DCK 1 2 3 4 5 6
+Bab ab 0 V=0.5+0.5*tanh((V(5,2)-1.4)*6)
+Bba ba 0 V=1-V(ab)
+Xab 3 ab 4 6 2 gate vt=1.5 r=12 cpd=21p
+Xba 4 ba 3 1 2 gate vt=2.5 r=15 cpd=21p
+.ends
+
+* ---- line bias driver, four gates. TI SLVSKF7: Cpd 15 pF ----
+.subckt 74ACT125 1 2 3 4 5 6 7 8 9 10 11 12 13 14
+B1 e1 0 V=0.5-0.5*tanh((V(1,7)-1.4)*6)
+B2 e2 0 V=0.5-0.5*tanh((V(4,7)-1.4)*6)
+B3 e3 0 V=0.5-0.5*tanh((V(10,7)-1.4)*6)
+B4 e4 0 V=0.5-0.5*tanh((V(13,7)-1.4)*6)
+X1 2 e1 3 14 7 gate r=15 cpd=15p
+X2 5 e2 6 14 7 gate r=15 cpd=15p
+X3 9 e3 8 14 7 gate r=15 cpd=15p
+X4 12 e4 11 14 7 gate r=15 cpd=15p
+.ends
+
+* ---- surge clamp on the data lines: just its capacitance in normal use ----
+.subckt SM712_SOT23 1 2 3
+C1 1 3 75p
+C2 2 3 75p
+.ends
+
+* ---- four-way power switch. TI SLVSF05A: 160 mohm per switch, 6.2 mA running current (maximum, no typical given) ----
+.subckt TPS274160BRLHR 1 2 27 28 9 12 14 17 22 24
+B1 24 17 I=0.5*(1+tanh((V(27,9)-1.5)*6))*V(24,17)/0.16
+B2 22 17 I=0.5*(1+tanh((V(28,9)-1.5)*6))*V(22,17)/0.16
+B3 14 17 I=0.5*(1+tanh((V(1,9)-1.5)*6))*V(14,17)/0.16
+B4 12 17 I=0.5*(1+tanh((V(2,9)-1.5)*6))*V(12,17)/0.16
+Bq 17 9 I=0.0062*tanh(V(1,9)+V(2,9)+V(27,9)+V(28,9))
+.ends
+
+* ---- step-down converter. TI SLUSEF6C: 0.6 V feedback, 1.1 MHz, loss fitted to the 24 V to 5 V efficiency curve (fig 7-2, FPWM) ----
+* ctl holds the average output of the switch, so the operating point is already the steady state. Switching starts at t=0.
+.subckt LMR51420YFDDCR 1 2 3 4 5 6
+Ben en 0 V=0.5+0.5*tanh((V(5,1)-1.2)*12)
+Berr err 0 V=0.98*V(3,1)*(0.5+0.5*tanh(2000*(0.6-V(4,1))))
+Rboot 6 2 1k
+Rc err ctl 1k
+Cc ctl 0 1u
+Bt tri 0 V=acos(0.999999*cos(6911503.8*time))/3.14159265
+Bsw sw 0 V=time>0 ? V(3,1)*(0.5+0.5*tanh((V(ctl)/V(3,1)-V(tri))*150)) : V(ctl)
+Bi i 0 V=V(en)*(V(sw)-V(2,1))/0.08
+Bo 1 2 I=V(i)
+Bin 3 1 I=V(i)*V(sw)/V(3,1)
+Bl 3 1 I=V(en)*(0.19+0.1*abs(V(avg))+0.16*V(avg)*V(avg))/24
+Ri i avg 1k
+Cavg avg 0 1u
+.ends
+
+* ---- diodes ----
+.model schottky D(IS=2u N=1.05 RS=0.045 CJO=200p)
+.model small D(IS=0.2u N=1.05 RS=2 CJO=10p)
+.subckt D_Schottky 1 2
+D1 2 1 schottky
+.ends
+.subckt BAT54SLT1G 1 2 3
+D1 1 3 small
+D2 3 2 small
+.ends
+
+* ---- port voltage selector ----
+.subckt 74LVC1G3157 1 2 3 4 5 6
+B1 1 4 I=0.5*(1+tanh((V(6,2)-1.5)*6))*V(1,4)/6
+B0 3 4 I=0.5*(1-tanh((V(6,2)-1.5)*6))*V(3,4)/6
+.ends
+
+* ---- chips that only matter as a load. ST DS10314: 25 mA at 100 MHz. FPGA: 20 mA, an estimate ----
+.subckt STM32F411RETx 1 13 19 32 48 64 12 18 31 47 63
+R1 19 1 0.1
+R2 19 13 0.1
+B1 19 18 I=0.006*tanh(V(19,18))
+B2 32 31 I=0.006*tanh(V(32,31))
+B3 48 47 I=0.006*tanh(V(48,47))
+B4 64 63 I=0.007*tanh(V(64,63))
+.ends
+.subckt LCMXO2-640HC-4TG100I 50 100 26 46 6 33 44 92
+B1 50 33 I=0.006*tanh(V(50,33))
+B2 100 92 I=0.006*tanh(V(100,92))
+B3 26 44 I=0.004*tanh(V(26,44))
+B4 46 6 I=0.004*tanh(V(46,6))
+.ends
+
+* ---- jumpers, set 1-2: power comes from the controller, not from J5 ----
+.subckt Jumper_3_Bridged12 1 2 3
+R1 1 2 5m
+.ends
+
+* ---- green light in each jack ----
+.model led D(IS=1e-18 N=2 RS=8)
+.subckt HC-RJ45-059D-2x4-2-04 17 18 21 22 41 42 45 46 65 66 69 70 89 90 93 94
+D1 22 21 led
+D2 18 17 led
+D3 46 45 led
+D4 42 41 led
+D5 70 69 led
+D6 66 65 led
+D7 94 93 led
+D8 90 89 led
+.ends
+
+* ---- what gets plugged in: 5 m of cable and an encoder ----
+* 5 m of 100 ohm twisted pair, 5 ns/m: each wire is ten 50 ohm sections
+.subckt CABLE a b c d g
+Lp0 a p1 125n
+Cp0 p1 g 50p
+Lp1 p1 p2 125n
+Cp1 p2 g 50p
+Lp2 p2 p3 125n
+Cp2 p3 g 50p
+Lp3 p3 p4 125n
+Cp3 p4 g 50p
+Lp4 p4 p5 125n
+Cp4 p5 g 50p
+Lp5 p5 p6 125n
+Cp5 p6 g 50p
+Lp6 p6 p7 125n
+Cp6 p7 g 50p
+Lp7 p7 p8 125n
+Cp7 p8 g 50p
+Lp8 p8 p9 125n
+Cp8 p9 g 50p
+Lp9 p9 c 125n
+Cp9 c g 50p
+Ln0 b n1 125n
+Cn0 n1 g 50p
+Ln1 n1 n2 125n
+Cn1 n2 g 50p
+Ln2 n2 n3 125n
+Cn2 n3 g 50p
+Ln3 n3 n4 125n
+Cn3 n4 g 50p
+Ln4 n4 n5 125n
+Cn4 n5 g 50p
+Ln5 n5 n6 125n
+Cn5 n6 g 50p
+Ln6 n6 n7 125n
+Cn6 n7 g 50p
+Ln7 n7 n8 125n
+Cn7 n8 g 50p
+Ln8 n8 n9 125n
+Cn8 n9 g 50p
+Ln9 n9 d 125n
+Cn9 d g 50p
+.ends
+* supply: i amps, plus whatever its line driver takes. v is the encoder's own supply pin
+.subckt ENC_SUPPLY p gnd v i=0.1
+Rw p v 0.43
+C1 v gnd 1u
+B1 v gnd I={i}*tanh(V(v,gnd))
+.ends
+* encoder listens on a pair
+.subckt ENC_LISTEN a b gnd
+X1 a b c d gnd CABLE
+Rt c d 120
+R1 c gnd 50k
+R2 d gnd 50k
+.ends
+* encoder talks on a pair. data is 0 or 1
+.subckt ENC_TALK v gnd a b data
+Xe data s fast tau=4n
+Bn sn 0 V=1-V(s)
+B1 one 0 V=1
+Xa s one c v gnd stage r=15
+Xb sn one d v gnd stage r=15
+X1 c d a b gnd CABLE
+R1 a gnd 50k
+R2 b gnd 50k
+.ends
+* the same, with its own 5 V supply made from a higher input
+.subckt ENC_TALK_5V v gnd a b data
+B5 five gnd V=5
+Vm five f 0
+Bs v gnd I=i(Vm)*5/22
+X1 f gnd a b data ENC_TALK
+.ends
+
+
+* ---- the board, from the KiCad netlist ----
+Vc1_1 u1_vcap1 c1_1_ 0
+Cc1 c1_1_ c1_e 4.7e-06
+Rc1 c1_e 0 0.005
+Vc2_1 v3_3v c2_1_ 0
+Cc2 c2_1_ c2_e 1e-07
+Rc2 c2_e 0 0.005
+Vc3_1 v3_3v c3_1_ 0
+Cc3 c3_1_ c3_e 4.7e-06
+Rc3 c3_e 0 0.005
+Vc4_1 v3_3v c4_1_ 0
+Cc4 c4_1_ c4_e 1e-07
+Rc4 c4_e 0 0.005
+Vc5_1 v3_3v c5_1_ 0
+Cc5 c5_1_ c5_e 1e-07
+Rc5 c5_e 0 0.005
+Vc6_1 v3_3v c6_1_ 0
+Cc6 c6_1_ c6_e 1e-07
+Rc6 c6_e 0 0.005
+Vc7_1 v3_3v c7_1_ 0
+Cc7 c7_1_ c7_e 1e-07
+Rc7 c7_e 0 0.005
+Vc8_1 5v_sense c8_1_ 0
+Cc8 c8_1_ c8_e 1e-07
+Rc8 c8_e 0 0.005
+Vc9_1 24v_sense c9_1_ 0
+Cc9 c9_1_ c9_e 1e-07
+Rc9 c9_e 0 0.005
+Vc10_1 0 c10_1_ 0
+Cc10 c10_1_ c10_e 1e-07
+Rc10 c10_e nreset 0.005
+Vc11_1 0 c11_1_ 0
+Cc11 c11_1_ c11_e 2.2e-05
+Rc11 c11_e v5v 0.005
+Vc12_1 0 c12_1_ 0
+Cc12 c12_1_ c12_e 2.2e-05
+Rc12 c12_e v3_3v 0.005
+Vc13_1 0 c13_1_ 0
+Cc13 c13_1_ c13_e 1e-05
+Rc13 c13_e v24v 0.005
+Vc14_1 0 c14_1_ 0
+Cc14 c14_1_ c14_e 2.2e-06
+Rc14 c14_e x1_vcon 0.005
+Vc15_1 0 c15_1_ 0
+Cc15 c15_1_ c15_e 1e-07
+Rc15 c15_e v3_3v 0.005
+Vc16_1 0 c16_1_ 0
+Cc16 c16_1_ c16_e 1e-07
+Rc16 c16_e x1_vcon 0.005
+Vc17_1 v5v_logic c17_1_ 0
+Cc17 c17_1_ c17_e 1e-07
+Rc17 c17_e 0 0.005
+Vc18_1 0 c18_1_ 0
+Cc18 c18_1_ c18_e 1e-07
+Rc18 c18_e v3_3v 0.005
+Vc19_1 v5v_logic c19_1_ 0
+Cc19 c19_1_ c19_e 1e-07
+Rc19 c19_e 0 0.005
+Vc20_1 d8_a c20_1_ 0
+Cc20 c20_1_ c20_e 2.2e-08
+Rc20 c20_e 0 0.005
+Vc21_1 d9_a c21_1_ 0
+Cc21 c21_1_ c21_e 2.2e-08
+Rc21 c21_e 0 0.005
+Vc22_1 d10_a c22_1_ 0
+Cc22 c22_1_ c22_e 2.2e-08
+Rc22 c22_e 0 0.005
+Vc23_1 d11_a c23_1_ 0
+Cc23 c23_1_ c23_e 2.2e-08
+Rc23 c23_e 0 0.005
+Vc24_1 0 c24_1_ 0
+Cc24 c24_1_ c24_e 1e-05
+Rc24 c24_e d12_k 0.005
+Vc25_1 v5v_logic c25_1_ 0
+Cc25 c25_1_ c25_e 1e-07
+Rc25 c25_e 0 0.005
+Vc26_1 v5v_logic c26_1_ 0
+Cc26 c26_1_ c26_e 1e-07
+Rc26 c26_e 0 0.005
+Vc27_1 d12_k c27_1_ 0
+Cc27 c27_1_ c27_e 1e-07
+Rc27 c27_e 0 0.005
+Vc28_1 0 c28_1_ 0
+Cc28 c28_1_ c28_e 1e-05
+Rc28 c28_e d12_k 0.005
+Vc29_1 d12_k c29_1_ 0
+Cc29 c29_1_ c29_e 0.0001
+Rc29 c29_e 0 0.3
+Vc30_1 v3_3v c30_1_ 0
+Cc30 c30_1_ c30_e 1e-07
+Rc30 c30_e 0 0.005
+Vc31_1 v5v_logic c31_1_ 0
+Cc31 c31_1_ c31_e 1e-07
+Rc31 c31_e 0 0.005
+Vc32_1 v5v_logic c32_1_ 0
+Cc32 c32_1_ c32_e 1e-07
+Rc32 c32_e 0 0.005
+Vc33_1 v3_3v c33_1_ 0
+Cc33 c33_1_ c33_e 1e-07
+Rc33 c33_e 0 0.005
+Vc34_1 d14_k c34_1_ 0
+Cc34 c34_1_ c34_e 0.0001
+Rc34 c34_e 0 0.3
+Vc35_1 0 c35_1_ 0
+Cc35 c35_1_ c35_e 1e-05
+Rc35 c35_e d14_k 0.005
+Vc36_1 0 c36_1_ 0
+Cc36 c36_1_ c36_e 1e-05
+Rc36 c36_e d14_k 0.005
+Vc37_1 d13_a c37_1_ 0
+Cc37 c37_1_ c37_e 2.2e-08
+Rc37 c37_e 0 0.005
+Vc38_1 d14_k c38_1_ 0
+Cc38 c38_1_ c38_e 1e-07
+Rc38 c38_e 0 0.005
+Vc39_1 d15_a c39_1_ 0
+Cc39 c39_1_ c39_e 2.2e-08
+Rc39 c39_e 0 0.005
+Vc40_1 d16_a c40_1_ 0
+Cc40 c40_1_ c40_e 2.2e-08
+Rc40 c40_e 0 0.005
+Vc41_1 d17_a c41_1_ 0
+Cc41 c41_1_ c41_e 2.2e-08
+Rc41 c41_e 0 0.005
+Vc42_1 v3_3v c42_1_ 0
+Cc42 c42_1_ c42_e 1e-07
+Rc42 c42_e 0 0.005
+Vc43_1 v3_3v c43_1_ 0
+Cc43 c43_1_ c43_e 1e-07
+Rc43 c43_e 0 0.005
+Vc44_1 d20_k c44_1_ 0
+Cc44 c44_1_ c44_e 0.0001
+Rc44 c44_e 0 0.3
+Vc45_1 d21_k c45_1_ 0
+Cc45 c45_1_ c45_e 0.0001
+Rc45 c45_e 0 0.3
+Vc46_1 0 c46_1_ 0
+Cc46 c46_1_ c46_e 2.2e-05
+Rc46 c46_e d20_k 0.005
+Vc47_1 0 c47_1_ 0
+Cc47 c47_1_ c47_e 2.2e-05
+Rc47 c47_e d21_k 0.005
+Vc48_1 0 c48_1_ 0
+Cc48 c48_1_ c48_e 2.2e-05
+Rc48 c48_e d20_k 0.005
+Vc49_1 0 c49_1_ 0
+Cc49 c49_1_ c49_e 2.2e-05
+Rc49 c49_e d21_k 0.005
+Vc50_1 d18_a c50_1_ 0
+Cc50 c50_1_ c50_e 2.2e-08
+Rc50 c50_e 0 0.005
+Vc51_1 d19_a c51_1_ 0
+Cc51 c51_1_ c51_e 2.2e-08
+Rc51 c51_e 0 0.005
+Vc52_1 d20_k c52_1_ 0
+Cc52 c52_1_ c52_e 1e-07
+Rc52 c52_e 0 0.005
+Vc53_1 d21_k c53_1_ 0
+Cc53 c53_1_ c53_e 1e-07
+Rc53 c53_e 0 0.005
+Vc54_1 d22_a c54_1_ 0
+Cc54 c54_1_ c54_e 2.2e-08
+Rc54 c54_e 0 0.005
+Vc55_1 d23_a c55_1_ 0
+Cc55 c55_1_ c55_e 2.2e-08
+Rc55 c55_e 0 0.005
+Vc56_1 d24_a c56_1_ 0
+Cc56 c56_1_ c56_e 2.2e-08
+Rc56 c56_e 0 0.005
+Vc57_1 d25_a c57_1_ 0
+Cc57 c57_1_ c57_e 2.2e-08
+Rc57 c57_e 0 0.005
+Vc58_1 d26_a c58_1_ 0
+Cc58 c58_1_ c58_e 2.2e-08
+Rc58 c58_e 0 0.005
+Vc59_1 d27_a c59_1_ 0
+Cc59 c59_1_ c59_e 2.2e-08
+Rc59 c59_e 0 0.005
+Vc60_1 v3_3v c60_1_ 0
+Cc60 c60_1_ c60_e 1e-07
+Rc60 c60_e 0 0.005
+Vc61_1 d28_common c61_1_ 0
+Cc61 c61_1_ c61_e 1e-07
+Rc61 c61_e 0 0.005
+Vc62_1 d29_common c62_1_ 0
+Cc62 c62_1_ c62_e 1e-07
+Rc62 c62_e 0 0.005
+Vc63_1 v3_3v c63_1_ 0
+Cc63 c63_1_ c63_e 1e-07
+Rc63 c63_e 0 0.005
+Vc64_1 d30_common c64_1_ 0
+Cc64 c64_1_ c64_e 1e-07
+Rc64 c64_e 0 0.005
+Vc65_1 d31_common c65_1_ 0
+Cc65 c65_1_ c65_e 1e-07
+Rc65 c65_e 0 0.005
+Vc66_1 v3_3v c66_1_ 0
+Cc66 c66_1_ c66_e 1e-07
+Rc66 c66_e 0 0.005
+Vc67_1 d32_common c67_1_ 0
+Cc67 c67_1_ c67_e 1e-07
+Rc67 c67_e 0 0.005
+Vc68_1 v3_3v c68_1_ 0
+Cc68 c68_1_ c68_e 4.7e-06
+Rc68 c68_e 0 0.005
+Vc69_1 v3_3v c69_1_ 0
+Cc69 c69_1_ c69_e 1e-07
+Rc69 c69_e 0 0.005
+Vc70_1 v3_3v c70_1_ 0
+Cc70 c70_1_ c70_e 1e-07
+Rc70 c70_e 0 0.005
+Vc71_1 v3_3v c71_1_ 0
+Cc71 c71_1_ c71_e 1e-07
+Rc71 c71_e 0 0.005
+Vc72_1 v3_3v c72_1_ 0
+Cc72 c72_1_ c72_e 1e-07
+Rc72 c72_e 0 0.005
+Vc73_1 v3_3v c73_1_ 0
+Cc73 c73_1_ c73_e 1e-07
+Rc73 c73_e 0 0.005
+Vc74_1 v3_3v c74_1_ 0
+Cc74 c74_1_ c74_e 1e-07
+Rc74 c74_e 0 0.005
+Vc75_1 v3_3v c75_1_ 0
+Cc75 c75_1_ c75_e 1e-07
+Rc75 c75_e 0 0.005
+Vc76_1 v3_3v c76_1_ 0
+Cc76 c76_1_ c76_e 1e-07
+Rc76 c76_e 0 0.005
+Vc77_1 v3_3v c77_1_ 0
+Cc77 c77_1_ c77_e 1e-07
+Rc77 c77_e 0 0.005
+Vc78_1 v3_3v c78_1_ 0
+Cc78 c78_1_ c78_e 1e-07
+Rc78 c78_e 0 0.005
+Vc79_1 v5v_logic c79_1_ 0
+Cc79 c79_1_ c79_e 1e-07
+Rc79 c79_e 0 0.005
+Vc80_1 v5v_logic c80_1_ 0
+Cc80 c80_1_ c80_e 1e-07
+Rc80 c80_e 0 0.005
+Vc81_1 v5v_logic c81_1_ 0
+Cc81 c81_1_ c81_e 1e-07
+Rc81 c81_e 0 0.005
+Vc82_1 v5v_logic c82_1_ 0
+Cc82 c82_1_ c82_e 1e-07
+Rc82 c82_e 0 0.005
+Vc83_1 v5v_logic c83_1_ 0
+Cc83 c83_1_ c83_e 1e-07
+Rc83 c83_e 0 0.005
+Vc84_1 v5v_logic c84_1_ 0
+Cc84 c84_1_ c84_e 1e-07
+Rc84 c84_e 0 0.005
+Vc85_1 v5v_logic c85_1_ 0
+Cc85 c85_1_ c85_e 1e-07
+Rc85 c85_e 0 0.005
+Vc86_1 v5v_logic c86_1_ 0
+Cc86 c86_1_ c86_e 1e-07
+Rc86 c86_e 0 0.005
+Vc87_1 v5v_logic c87_1_ 0
+Cc87 c87_1_ c87_e 1e-07
+Rc87 c87_e 0 0.005
+Vc88_1 v5v_logic c88_1_ 0
+Cc88 c88_1_ c88_e 1e-07
+Rc88 c88_e 0 0.005
+Vc96_1 v3_3v c96_1_ 0
+Cc96 c96_1_ c96_e 1e-07
+Rc96 c96_e 0 0.005
+Vc97_1 v5v_logic c97_1_ 0
+Cc97 c97_1_ c97_e 1e-07
+Rc97 c97_e 0 0.005
+Vc98_1 v3_3v c98_1_ 0
+Cc98 c98_1_ c98_e 1e-07
+Rc98 c98_e 0 0.005
+Vc99_1 v3_3v c99_1_ 0
+Cc99 c99_1_ c99_e 1e-07
+Rc99 c99_e 0 0.005
+Vc100_1 v5v_logic c100_1_ 0
+Cc100 c100_1_ c100_e 1e-07
+Rc100 c100_e 0 0.005
+Vc101_1 v5v_logic c101_1_ 0
+Cc101 c101_1_ c101_e 1e-07
+Rc101 c101_e 0 0.005
+Vc102_1 v5v_logic c102_1_ 0
+Cc102 c102_1_ c102_e 1e-07
+Rc102 c102_e 0 0.005
+Vc103_1 v3_3v c103_1_ 0
+Cc103 c103_1_ c103_e 1e-07
+Rc103 c103_e 0 0.005
+Vc104_1 v3_3v c104_1_ 0
+Cc104 c104_1_ c104_e 1e-07
+Rc104 c104_e 0 0.005
+Vc105_1 v3_3v c105_1_ 0
+Cc105 c105_1_ c105_e 1e-07
+Rc105 c105_e 0 0.005
+Vc106_1 v5v_logic c106_1_ 0
+Cc106 c106_1_ c106_e 1e-07
+Rc106 c106_e 0 0.005
+Vc107_1 v5v_logic c107_1_ 0
+Cc107 c107_1_ c107_e 1e-07
+Rc107 c107_e 0 0.005
+Vc108_1 v3_3v c108_1_ 0
+Cc108 c108_1_ c108_e 1e-07
+Rc108 c108_e 0 0.005
+Vc109_1 v3_3v c109_1_ 0
+Cc109 c109_1_ c109_e 1e-07
+Rc109 c109_e 0 0.005
+Vc110_1 v24v c110_1_ 0
+Cc110 c110_1_ c110_e 1e-05
+Rc110 c110_e 0 0.005
+Vc111_1 v5v_logic c111_1_ 0
+Cc111 c111_1_ c111_e 1e-07
+Rc111 c111_e 0 0.005
+Vc112_1 0 c112_1_ 0
+Cc112 c112_1_ c112_e 1e-07
+Rc112 c112_e v24v 0.005
+Vc113_1 u65_cb c113_1_ 0
+Cc113 c113_1_ c113_e 1e-07
+Rc113 c113_e u65_sw 0.005
+Vc115_1 0 c115_1_ 0
+Cc115 c115_1_ c115_e 2.2e-05
+Rc115 c115_e v5v_port 0.005
+Vc116_1 0 c116_1_ 0
+Cc116 c116_1_ c116_e 2.2e-05
+Rc116 c116_e v5v_port 0.005
+Vc117_1 v5v_logic c117_1_ 0
+Cc117 c117_1_ c117_e 1e-07
+Rc117 c117_e 0 0.005
+Vc118_1 v5v_logic c118_1_ 0
+Cc118 c118_1_ c118_e 1e-07
+Rc118 c118_e 0 0.005
+Vc119_1 v3_3v c119_1_ 0
+Cc119 c119_1_ c119_e 1e-07
+Rc119 c119_e 0 0.005
+Vc120_1 v5v_logic c120_1_ 0
+Cc120 c120_1_ c120_e 1e-07
+Rc120 c120_e 0 0.005
+Vc121_1 v5v_logic c121_1_ 0
+Cc121 c121_1_ c121_e 1e-07
+Rc121 c121_e 0 0.005
+Vc122_1 v5v_logic c122_1_ 0
+Cc122 c122_1_ c122_e 1e-07
+Rc122 c122_e 0 0.005
+Vc123_1 v3_3v c123_1_ 0
+Cc123 c123_1_ c123_e 1e-07
+Rc123 c123_e 0 0.005
+Vc124_1 v3_3v c124_1_ 0
+Cc124 c124_1_ c124_e 1e-07
+Rc124 c124_e 0 0.005
+Vc125_1 v3_3v c125_1_ 0
+Cc125 c125_1_ c125_e 1e-07
+Rc125 c125_e 0 0.005
+Vc126_1 v5v_logic c126_1_ 0
+Cc126 c126_1_ c126_e 1e-07
+Rc126 c126_e 0 0.005
+Vc127_1 v5v_logic c127_1_ 0
+Cc127 c127_1_ c127_e 1e-07
+Rc127 c127_e 0 0.005
+Vc128_1 v5v_logic c128_1_ 0
+Cc128 c128_1_ c128_e 1e-07
+Rc128 c128_e 0 0.005
+Vc129_1 v3_3v c129_1_ 0
+Cc129 c129_1_ c129_e 1e-07
+Rc129 c129_e 0 0.005
+Vc130_1 v3_3v c130_1_ 0
+Cc130 c130_1_ c130_e 1e-07
+Rc130 c130_e 0 0.005
+Vc131_1 v3_3v c131_1_ 0
+Cc131 c131_1_ c131_e 1e-07
+Rc131 c131_e 0 0.005
+Vc132_1 v24v c132_1_ 0
+Cc132 c132_1_ c132_e 1e-05
+Rc132 c132_e 0 0.005
+Vc133_1 0 c133_1_ 0
+Cc133 c133_1_ c133_e 1e-07
+Rc133 c133_e v24v 0.005
+Vc134_1 u82_cb c134_1_ 0
+Cc134 c134_1_ c134_e 1e-07
+Rc134 c134_e u82_sw 0.005
+Vc136_1 0 c136_1_ 0
+Cc136 c136_1_ c136_e 2.2e-05
+Rc136 c136_e v5v_logic 0.005
+Vc137_1 0 c137_1_ 0
+Cc137 c137_1_ c137_e 2.2e-05
+Rc137 c137_e v5v_logic 0.005
+Vc138_1 5v_port_sense c138_1_ 0
+Cc138 c138_1_ c138_e 1e-07
+Rc138 c138_e 0 0.005
+Vc139_1 5v_logic_sense c139_1_ 0
+Cc139 c139_1_ c139_e 1e-07
+Rc139 c139_e 0 0.005
+Vc140_1 0 c140_1_ 0
+Cc140 c140_1_ c140_e 2.2e-05
+Rc140 c140_e v5v_logic 0.005
+Vc141_1 0 c141_1_ 0
+Cc141 c141_1_ c141_e 2.2e-05
+Rc141 c141_e v5v_logic 0.005
+Vc142_1 0 c142_1_ 0
+Cc142 c142_1_ c142_e 2.2e-05
+Rc142 c142_e v5v_logic 0.005
+Vc143_1 0 c143_1_ 0
+Cc143 c143_1_ c143_e 2.2e-05
+Rc143 c143_e v5v_logic 0.005
+Vc144_1 0 c144_1_ 0
+Cc144 c144_1_ c144_e 2.2e-05
+Rc144 c144_e v5v_logic 0.005
+Vc145_1 v5v_logic c145_1_ 0
+Cc145 c145_1_ c145_e 1e-07
+Rc145 c145_e 0 0.005
+Vc146_1 v5v_logic c146_1_ 0
+Cc146 c146_1_ c146_e 1e-07
+Rc146 c146_e 0 0.005
+Vc147_1 v5v_logic c147_1_ 0
+Cc147 c147_1_ c147_e 1e-07
+Rc147 c147_e 0 0.005
+Vc148_1 d33_common c148_1_ 0
+Cc148 c148_1_ c148_e 1e-07
+Rc148 c148_e 0 0.005
+Vc149_1 v3_3v c149_1_ 0
+Cc149 c149_1_ c149_e 1e-07
+Rc149 c149_e 0 0.005
+Vc150_1 v3_3v c150_1_ 0
+Cc150 c150_1_ c150_e 1e-07
+Rc150 c150_e 0 0.005
+Vc151_1 d34_common c151_1_ 0
+Cc151 c151_1_ c151_e 1e-07
+Rc151 c151_e 0 0.005
+Vc152_1 d35_common c152_1_ 0
+Cc152 c152_1_ c152_e 1e-07
+Rc152 c152_e 0 0.005
+Vc153_1 hv_bank_2_current_sense c153_1_ 0
+Cc153 c153_1_ c153_e 1e-08
+Rc153 c153_e 0 0.005
+Vc154_1 lv_bank_1_current_sense c154_1_ 0
+Cc154 c154_1_ c154_e 1e-08
+Rc154 c154_e 0 0.005
+Vc155_1 lv_bank_2_current_sense c155_1_ 0
+Cc155 c155_1_ c155_e 1e-08
+Rc155 c155_e 0 0.005
+Vc156_1 hv_bank_1_current_sense c156_1_ 0
+Cc156 c156_1_ c156_e 1e-08
+Rc156 c156_e 0 0.005
+Vc157_1 v3_3v c157_1_ 0
+Cc157 c157_1_ c157_e 1e-07
+Rc157 c157_e 0 0.005
+Vc158_1 v3_3v c158_1_ 0
+Cc158 c158_1_ c158_e 1e-07
+Rc158 c158_e 0 0.005
+Vc159_1 0 c159_1_ 0
+Cc159 c159_1_ c159_e 2.2e-05
+Rc159 c159_e v5v_logic 0.005
+Vc160_1 v3_3v c160_1_ 0
+Cc160 c160_1_ c160_e 1e-07
+Rc160 c160_e 0 0.005
+Vc161_1 v3_3v c161_1_ 0
+Cc161 c161_1_ c161_e 1e-07
+Rc161 c161_e 0 0.005
+Vc162_1 v3_3v c162_1_ 0
+Cc162 c162_1_ c162_e 1e-07
+Rc162 c162_e 0 0.005
+Vc163_1 v5v_logic c163_1_ 0
+Cc163 c163_1_ c163_e 1e-07
+Rc163 c163_e 0 0.005
+Vc164_1 v5v_logic c164_1_ 0
+Cc164 c164_1_ c164_e 1e-07
+Rc164 c164_e 0 0.005
+Vc165_1 v5v_logic c165_1_ 0
+Cc165 c165_1_ c165_e 1e-07
+Rc165 c165_e 0 0.005
+Vc166_1 0 c166_1_ 0
+Cc166 c166_1_ c166_e 2.2e-05
+Rc166 c166_e v5v_logic 0.005
+Vc167_1 v3_3v c167_1_ 0
+Cc167 c167_1_ c167_e 1e-07
+Rc167 c167_e 0 0.005
+Vc168_1 v3_3v c168_1_ 0
+Cc168 c168_1_ c168_e 1e-07
+Rc168 c168_e 0 0.005
+Vc169_1 v3_3v c169_1_ 0
+Cc169 c169_1_ c169_e 1e-07
+Rc169 c169_e 0 0.005
+Vc170_1 v5v_logic c170_1_ 0
+Cc170 c170_1_ c170_e 1e-07
+Rc170 c170_e 0 0.005
+Vc171_1 v5v_logic c171_1_ 0
+Cc171 c171_1_ c171_e 1e-07
+Rc171 c171_e 0 0.005
+Vc172_1 v5v_logic c172_1_ 0
+Cc172 c172_1_ c172_e 1e-07
+Rc172 c172_e 0 0.005
+Vc173_1 0 c173_1_ 0
+Cc173 c173_1_ c173_e 2.2e-05
+Rc173 c173_e v5v_logic 0.005
+Vc174_1 v3_3v c174_1_ 0
+Cc174 c174_1_ c174_e 1e-07
+Rc174 c174_e 0 0.005
+Vc175_1 v3_3v c175_1_ 0
+Cc175 c175_1_ c175_e 1e-07
+Rc175 c175_e 0 0.005
+Vc176_1 v3_3v c176_1_ 0
+Cc176 c176_1_ c176_e 1e-07
+Rc176 c176_e 0 0.005
+Vc177_1 v5v_logic c177_1_ 0
+Cc177 c177_1_ c177_e 1e-07
+Rc177 c177_e 0 0.005
+Vc178_1 v5v_logic c178_1_ 0
+Cc178 c178_1_ c178_e 1e-07
+Rc178 c178_e 0 0.005
+Vc179_1 v3_3v c179_1_ 0
+Cc179 c179_1_ c179_e 1e-07
+Rc179 c179_e 0 0.005
+Vc180_1 v5v_logic c180_1_ 0
+Cc180 c180_1_ c180_e 1e-07
+Rc180 c180_e 0 0.005
+Vc181_1 v3_3v c181_1_ 0
+Cc181 c181_1_ c181_e 1e-07
+Rc181 c181_e 0 0.005
+Vc182_1 v5v_logic c182_1_ 0
+Cc182 c182_1_ c182_e 1e-07
+Rc182 c182_e 0 0.005
+Vc183_1 v3_3v c183_1_ 0
+Cc183 c183_1_ c183_e 1e-07
+Rc183 c183_e 0 0.005
+Vc184_1 v5v_logic c184_1_ 0
+Cc184 c184_1_ c184_e 1e-07
+Rc184 c184_e 0 0.005
+Vc185_1 v3_3v c185_1_ 0
+Cc185 c185_1_ c185_e 1e-07
+Rc185 c185_e 0 0.005
+Vc186_1 v5v_logic c186_1_ 0
+Cc186 c186_1_ c186_e 1e-07
+Rc186 c186_e 0 0.005
+Vc187_1 v3_3v c187_1_ 0
+Cc187 c187_1_ c187_e 1e-07
+Rc187 c187_e 0 0.005
+Vc188_1 v5v_logic c188_1_ 0
+Cc188 c188_1_ c188_e 1e-07
+Rc188 c188_e 0 0.005
+Vd3_1 0 d3_1_ 0
+Vd3_2 v3_3v d3_2_ 0
+Vd3_3 24v_sense d3_3_ 0
+XD3 d3_1_ d3_2_ d3_3_ BAT54SLT1G
+Vd4_1 0 d4_1_ 0
+Vd4_2 v3_3v d4_2_ 0
+Vd4_3 5v_sense d4_3_ 0
+XD4 d4_1_ d4_2_ d4_3_ BAT54SLT1G
+Vd6_1 port_1_data_1_p d6_1_ 0
+Vd6_2 port_1_data_1_n d6_2_ 0
+Vd6_3 0 d6_3_ 0
+XD6 d6_1_ d6_2_ d6_3_ SM712_SOT23
+Vd7_1 port_1_data_2_p d7_1_ 0
+Vd7_2 port_1_data_2_n d7_2_ 0
+Vd7_3 0 d7_3_ 0
+XD7 d7_1_ d7_2_ d7_3_ SM712_SOT23
+Vd8_1 port_4_p d8_1_ 0
+Vd8_2 d8_a d8_2_ 0
+XD8 d8_1_ d8_2_ D_SCHOTTKY
+Vd9_1 port_3_p d9_1_ 0
+Vd9_2 d9_a d9_2_ 0
+XD9 d9_1_ d9_2_ D_SCHOTTKY
+Vd10_1 port_2_p d10_1_ 0
+Vd10_2 d10_a d10_2_ 0
+XD10 d10_1_ d10_2_ D_SCHOTTKY
+Vd11_1 port_1_p d11_1_ 0
+Vd11_2 d11_a d11_2_ 0
+XD11 d11_1_ d11_2_ D_SCHOTTKY
+Vd12_1 d12_k d12_1_ 0
+Vd12_2 0 d12_2_ 0
+XD12 d12_1_ d12_2_ D_SCHOTTKY
+Vd13_1 port_8_p d13_1_ 0
+Vd13_2 d13_a d13_2_ 0
+XD13 d13_1_ d13_2_ D_SCHOTTKY
+Vd14_1 d14_k d14_1_ 0
+Vd14_2 0 d14_2_ 0
+XD14 d14_1_ d14_2_ D_SCHOTTKY
+Vd15_1 port_7_p d15_1_ 0
+Vd15_2 d15_a d15_2_ 0
+XD15 d15_1_ d15_2_ D_SCHOTTKY
+Vd16_1 port_6_p d16_1_ 0
+Vd16_2 d16_a d16_2_ 0
+XD16 d16_1_ d16_2_ D_SCHOTTKY
+Vd17_1 port_5_p d17_1_ 0
+Vd17_2 d17_a d17_2_ 0
+XD17 d17_1_ d17_2_ D_SCHOTTKY
+Vd18_1 port_4_p d18_1_ 0
+Vd18_2 d18_a d18_2_ 0
+XD18 d18_1_ d18_2_ D_SCHOTTKY
+Vd19_1 port_8_p d19_1_ 0
+Vd19_2 d19_a d19_2_ 0
+XD19 d19_1_ d19_2_ D_SCHOTTKY
+Vd20_1 d20_k d20_1_ 0
+Vd20_2 0 d20_2_ 0
+XD20 d20_1_ d20_2_ D_SCHOTTKY
+Vd21_1 d21_k d21_1_ 0
+Vd21_2 0 d21_2_ 0
+XD21 d21_1_ d21_2_ D_SCHOTTKY
+Vd22_1 port_3_p d22_1_ 0
+Vd22_2 d22_a d22_2_ 0
+XD22 d22_1_ d22_2_ D_SCHOTTKY
+Vd23_1 port_7_p d23_1_ 0
+Vd23_2 d23_a d23_2_ 0
+XD23 d23_1_ d23_2_ D_SCHOTTKY
+Vd24_1 port_2_p d24_1_ 0
+Vd24_2 d24_a d24_2_ 0
+XD24 d24_1_ d24_2_ D_SCHOTTKY
+Vd25_1 port_6_p d25_1_ 0
+Vd25_2 d25_a d25_2_ 0
+XD25 d25_1_ d25_2_ D_SCHOTTKY
+Vd26_1 port_1_p d26_1_ 0
+Vd26_2 d26_a d26_2_ 0
+XD26 d26_1_ d26_2_ D_SCHOTTKY
+Vd27_1 port_5_p d27_1_ 0
+Vd27_2 d27_a d27_2_ 0
+XD27 d27_1_ d27_2_ D_SCHOTTKY
+Vd28_1 0 d28_1_ 0
+Vd28_2 v3_3v d28_2_ 0
+Vd28_3 d28_common d28_3_ 0
+XD28 d28_1_ d28_2_ d28_3_ BAT54SLT1G
+Vd29_1 0 d29_1_ 0
+Vd29_2 v3_3v d29_2_ 0
+Vd29_3 d29_common d29_3_ 0
+XD29 d29_1_ d29_2_ d29_3_ BAT54SLT1G
+Vd30_1 0 d30_1_ 0
+Vd30_2 v3_3v d30_2_ 0
+Vd30_3 d30_common d30_3_ 0
+XD30 d30_1_ d30_2_ d30_3_ BAT54SLT1G
+Vd31_1 0 d31_1_ 0
+Vd31_2 v3_3v d31_2_ 0
+Vd31_3 d31_common d31_3_ 0
+XD31 d31_1_ d31_2_ d31_3_ BAT54SLT1G
+Vd32_1 0 d32_1_ 0
+Vd32_2 v3_3v d32_2_ 0
+Vd32_3 d32_common d32_3_ 0
+XD32 d32_1_ d32_2_ d32_3_ BAT54SLT1G
+Vd33_1 0 d33_1_ 0
+Vd33_2 v3_3v d33_2_ 0
+Vd33_3 d33_common d33_3_ 0
+XD33 d33_1_ d33_2_ d33_3_ BAT54SLT1G
+Vd34_1 0 d34_1_ 0
+Vd34_2 v3_3v d34_2_ 0
+Vd34_3 d34_common d34_3_ 0
+XD34 d34_1_ d34_2_ d34_3_ BAT54SLT1G
+Vd35_1 0 d35_1_ 0
+Vd35_2 v3_3v d35_2_ 0
+Vd35_3 d35_common d35_3_ 0
+XD35 d35_1_ d35_2_ d35_3_ BAT54SLT1G
+Vd36_1 port_2_data_1_p d36_1_ 0
+Vd36_2 port_2_data_1_n d36_2_ 0
+Vd36_3 0 d36_3_ 0
+XD36 d36_1_ d36_2_ d36_3_ SM712_SOT23
+Vd37_1 port_2_data_2_p d37_1_ 0
+Vd37_2 port_2_data_2_n d37_2_ 0
+Vd37_3 0 d37_3_ 0
+XD37 d37_1_ d37_2_ d37_3_ SM712_SOT23
+Vd38_1 port_3_data_1_p d38_1_ 0
+Vd38_2 port_3_data_1_n d38_2_ 0
+Vd38_3 0 d38_3_ 0
+XD38 d38_1_ d38_2_ d38_3_ SM712_SOT23
+Vd39_1 port_3_data_2_p d39_1_ 0
+Vd39_2 port_3_data_2_n d39_2_ 0
+Vd39_3 0 d39_3_ 0
+XD39 d39_1_ d39_2_ d39_3_ SM712_SOT23
+Vd40_1 port_4_data_1_p d40_1_ 0
+Vd40_2 port_4_data_1_n d40_2_ 0
+Vd40_3 0 d40_3_ 0
+XD40 d40_1_ d40_2_ d40_3_ SM712_SOT23
+Vd41_1 port_4_data_2_p d41_1_ 0
+Vd41_2 port_4_data_2_n d41_2_ 0
+Vd41_3 0 d41_3_ 0
+XD41 d41_1_ d41_2_ d41_3_ SM712_SOT23
+Vd42_1 port_5_data_1_p d42_1_ 0
+Vd42_2 port_5_data_1_n d42_2_ 0
+Vd42_3 0 d42_3_ 0
+XD42 d42_1_ d42_2_ d42_3_ SM712_SOT23
+Vd43_1 port_5_data_2_p d43_1_ 0
+Vd43_2 port_5_data_2_n d43_2_ 0
+Vd43_3 0 d43_3_ 0
+XD43 d43_1_ d43_2_ d43_3_ SM712_SOT23
+Vd44_1 port_6_data_1_p d44_1_ 0
+Vd44_2 port_6_data_1_n d44_2_ 0
+Vd44_3 0 d44_3_ 0
+XD44 d44_1_ d44_2_ d44_3_ SM712_SOT23
+Vd45_1 port_6_data_2_p d45_1_ 0
+Vd45_2 port_6_data_2_n d45_2_ 0
+Vd45_3 0 d45_3_ 0
+XD45 d45_1_ d45_2_ d45_3_ SM712_SOT23
+Vd46_1 port_7_data_1_p d46_1_ 0
+Vd46_2 port_7_data_1_n d46_2_ 0
+Vd46_3 0 d46_3_ 0
+XD46 d46_1_ d46_2_ d46_3_ SM712_SOT23
+Vd47_1 port_7_data_2_p d47_1_ 0
+Vd47_2 port_7_data_2_n d47_2_ 0
+Vd47_3 0 d47_3_ 0
+XD47 d47_1_ d47_2_ d47_3_ SM712_SOT23
+Vd48_1 port_8_data_1_p d48_1_ 0
+Vd48_2 port_8_data_1_n d48_2_ 0
+Vd48_3 0 d48_3_ 0
+XD48 d48_1_ d48_2_ d48_3_ SM712_SOT23
+Vd49_1 port_8_data_2_p d49_1_ 0
+Vd49_2 port_8_data_2_n d49_2_ 0
+Vd49_3 0 d49_3_ 0
+XD49 d49_1_ d49_2_ d49_3_ SM712_SOT23
+Vd50_1 0 d50_1_ 0
+Vd50_2 v3_3v d50_2_ 0
+Vd50_3 5v_port_sense d50_3_ 0
+XD50 d50_1_ d50_2_ d50_3_ BAT54SLT1G
+Vd51_1 0 d51_1_ 0
+Vd51_2 v3_3v d51_2_ 0
+Vd51_3 5v_logic_sense d51_3_ 0
+XD51 d51_1_ d51_2_ d51_3_ BAT54SLT1G
+Vd52_1 0 d52_1_ 0
+Vd52_2 v3_3v d52_2_ 0
+Vd52_3 hv_bank_1_current_sense d52_3_ 0
+XD52 d52_1_ d52_2_ d52_3_ BAT54SLT1G
+Vd53_1 0 d53_1_ 0
+Vd53_2 v3_3v d53_2_ 0
+Vd53_3 hv_bank_2_current_sense d53_3_ 0
+XD53 d53_1_ d53_2_ d53_3_ BAT54SLT1G
+Vd54_1 0 d54_1_ 0
+Vd54_2 v3_3v d54_2_ 0
+Vd54_3 lv_bank_2_current_sense d54_3_ 0
+XD54 d54_1_ d54_2_ d54_3_ BAT54SLT1G
+Vd55_1 0 d55_1_ 0
+Vd55_2 v3_3v d55_2_ 0
+Vd55_3 lv_bank_1_current_sense d55_3_ 0
+XD55 d55_1_ d55_2_ d55_3_ BAT54SLT1G
+Vjp1_1 v24v jp1_1_ 0
+Vjp1_2 d12_k jp1_2_ 0
+Vjp1_3 vaux_vh_port_bank_1 jp1_3_ 0
+XJP1 jp1_1_ jp1_2_ jp1_3_ JUMPER_3_BRIDGED12
+Vjp2_1 v24v jp2_1_ 0
+Vjp2_2 d14_k jp2_2_ 0
+Vjp2_3 vaux_vh_port_bank_2 jp2_3_ 0
+XJP2 jp2_1_ jp2_2_ jp2_3_ JUMPER_3_BRIDGED12
+Vjp3_1 v5v_port jp3_1_ 0
+Vjp3_2 d20_k jp3_2_ 0
+Vjp3_3 vaux_vl_port_bank_1 jp3_3_ 0
+XJP3 jp3_1_ jp3_2_ jp3_3_ JUMPER_3_BRIDGED12
+Vjp4_1 v5v_port jp4_1_ 0
+Vjp4_2 d21_k jp4_2_ 0
+Vjp4_3 vaux_vl_port_bank_2 jp4_3_ 0
+XJP4 jp4_1_ jp4_2_ jp4_3_ JUMPER_3_BRIDGED12
+Vl1_1 u82_sw l1_1_ 0
+Ll1 l1_1_ l1_e 6.8e-06
+Rl1 l1_e v5v_logic 0.04
+Vl5_1 u65_sw l5_1_ 0
+Ll5 l5_1_ l5_e 6.8e-06
+Rl5 l5_e v5v_port 0.04
+Vr1_1 led_r r1_1_ 0
+Rr1 r1_1_ d1_rk 1000
+Vr2_1 led_g r2_1_ 0
+Rr2 r2_1_ d1_gk 1000
+Vr3_1 v5v r3_1_ 0
+Rr3 r3_1_ 5v_sense 10000
+Vr4_1 5v_sense r4_1_ 0
+Rr4 r4_1_ 0 10000
+Vr5_1 v24v r5_1_ 0
+Rr5 r5_1_ 24v_sense 10000
+Vr6_1 24v_sense r6_1_ 0
+Rr6 r6_1_ 0 1000
+Vr7_1 0 r7_1_ 0
+Rr7 r7_1_ boot_sel 10000
+Vr8_1 vcxo_trim r8_1_ 0
+Rr8 r8_1_ x1_vcon 1000
+Vr9_1 led_b r9_1_ 0
+Rr9 r9_1_ d1_bk 1000
+Vr14_1 transceivers_transceiver_pair_1bias_n r14_1_ 0
+Rr14 r14_1_ u11_b 470
+Vr15_1 transceivers_transceiver_pair_1bias_p r15_1_ 0
+Rr15 r15_1_ u11_a 470
+Vr16_1 transceivers_transceiver_pair_2bias_n r16_1_ 0
+Rr16 r16_1_ u12_b 470
+Vr17_1 transceivers_transceiver_pair_2bias_p r17_1_ 0
+Rr17 r17_1_ u12_a 470
+Vr18_1 u11_b r18_1_ 0
+Rr18 r18_1_ port_1_data_1_n 10
+Vr19_1 u11_a r19_1_ 0
+Rr19 r19_1_ port_1_data_1_p 10
+Vr20_1 u12_b r20_1_ 0
+Rr20 r20_1_ port_1_data_2_n 10
+Vr21_1 u12_a r21_1_ 0
+Rr21 r21_1_ port_1_data_2_p 10
+Vr22_1 port_1_data_1_p r22_1_ 0
+Rr22 r22_1_ port_1_data_1_n 137
+Vr23_1 port_1_data_2_p r23_1_ 0
+Rr23 r23_1_ port_1_data_2_n 137
+Vr24_1 v3_3v r24_1_ 0
+Rr24 r24_1_ fault_n_hv_bank_1 10000
+Vr25_1 v3_3v r25_1_ 0
+Rr25 r25_1_ config_oe_n 10000
+Vr26_1 v3_3v r26_1_ 0
+Rr26 r26_1_ fault_n_hv_bank_2 10000
+Vr27_1 v3_3v r27_1_ 0
+Rr27 r27_1_ fault_n_lv_bank_1 10000
+Vr28_1 v3_3v r28_1_ 0
+Rr28 r28_1_ fault_n_lv_bank_2 10000
+Vr29_1 port_1_p r29_1_ 0
+Rr29 r29_1_ d28_common 10000
+Vr30_1 d28_common r30_1_ 0
+Rr30 r30_1_ 0 1000
+Vr31_1 port_2_p r31_1_ 0
+Rr31 r31_1_ d29_common 10000
+Vr32_1 d29_common r32_1_ 0
+Rr32 r32_1_ 0 1000
+Vr33_1 port_3_p r33_1_ 0
+Rr33 r33_1_ d30_common 10000
+Vr34_1 d30_common r34_1_ 0
+Rr34 r34_1_ 0 1000
+Vr35_1 port_4_p r35_1_ 0
+Rr35 r35_1_ d31_common 10000
+Vr36_1 d31_common r36_1_ 0
+Rr36 r36_1_ 0 1000
+Vr37_1 port_5_p r37_1_ 0
+Rr37 r37_1_ d32_common 10000
+Vr38_1 d32_common r38_1_ 0
+Rr38 r38_1_ 0 1000
+Vr39_1 port_6_p r39_1_ 0
+Rr39 r39_1_ d33_common 10000
+Vr40_1 d33_common r40_1_ 0
+Rr40 r40_1_ 0 1000
+Vr41_1 port_7_p r41_1_ 0
+Rr41 r41_1_ d34_common 10000
+Vr42_1 d34_common r42_1_ 0
+Rr42 r42_1_ 0 1000
+Vr43_1 port_8_p r43_1_ 0
+Rr43 r43_1_ d35_common 10000
+Vr44_1 d35_common r44_1_ 0
+Rr44 r44_1_ 0 1000
+Vr45_1 j3_pad23 r45_1_ 0
+Rr45 r45_1_ 0 470
+Vr46_1 j3_pad21 r46_1_ 0
+Rr46 r46_1_ 0 470
+Vr47_1 j3_pad19 r47_1_ 0
+Rr47 r47_1_ 0 470
+Vr48_1 j3_pad17 r48_1_ 0
+Rr48 r48_1_ 0 470
+Vr49_1 j3_pad47 r49_1_ 0
+Rr49 r49_1_ 0 470
+Vr50_1 j3_pad45 r50_1_ 0
+Rr50 r50_1_ 0 470
+Vr51_1 j3_pad43 r51_1_ 0
+Rr51 r51_1_ 0 470
+Vr52_1 j3_pad41 r52_1_ 0
+Rr52 r52_1_ 0 470
+Vr53_1 j3_pad71 r53_1_ 0
+Rr53 r53_1_ 0 470
+Vr54_1 j3_pad69 r54_1_ 0
+Rr54 r54_1_ 0 470
+Vr55_1 j3_pad67 r55_1_ 0
+Rr55 r55_1_ 0 470
+Vr56_1 j3_pad65 r56_1_ 0
+Rr56 r56_1_ 0 470
+Vr57_1 j3_pad95 r57_1_ 0
+Rr57 r57_1_ 0 470
+Vr58_1 j3_pad93 r58_1_ 0
+Rr58 r58_1_ 0 470
+Vr59_1 j3_pad91 r59_1_ 0
+Rr59 r59_1_ 0 470
+Vr60_1 j3_pad89 r60_1_ 0
+Rr60 r60_1_ 0 470
+Vr61_1 sn r61_1_ 0
+Rr61 r61_1_ v3_3v 10000
+Vr62_1 initn r62_1_ 0
+Rr62 r62_1_ v3_3v 10000
+Vr63_1 0 r63_1_ 0
+Rr63 r63_1_ jtagenb 10000
+Vr64_1 transceivers_transceiver_pair1_1bias_n r64_1_ 0
+Rr64 r64_1_ u26_b 470
+Vr65_1 transceivers_transceiver_pair1_1bias_p r65_1_ 0
+Rr65 r65_1_ u26_a 470
+Vr66_1 transceivers_transceiver_pair1_2bias_n r66_1_ 0
+Rr66 r66_1_ u27_b 470
+Vr67_1 transceivers_transceiver_pair1_2bias_p r67_1_ 0
+Rr67 r67_1_ u27_a 470
+Vr68_1 u26_b r68_1_ 0
+Rr68 r68_1_ port_2_data_1_n 10
+Vr69_1 u26_a r69_1_ 0
+Rr69 r69_1_ port_2_data_1_p 10
+Vr70_1 u27_b r70_1_ 0
+Rr70 r70_1_ port_2_data_2_n 10
+Vr71_1 u27_a r71_1_ 0
+Rr71 r71_1_ port_2_data_2_p 10
+Vr72_1 port_2_data_1_p r72_1_ 0
+Rr72 r72_1_ port_2_data_1_n 137
+Vr73_1 port_2_data_2_p r73_1_ 0
+Rr73 r73_1_ port_2_data_2_n 137
+Vr74_1 transceivers_transceiver_pair2_1bias_n r74_1_ 0
+Rr74 r74_1_ u30_b 470
+Vr75_1 transceivers_transceiver_pair2_1bias_p r75_1_ 0
+Rr75 r75_1_ u30_a 470
+Vr76_1 transceivers_transceiver_pair2_2bias_n r76_1_ 0
+Rr76 r76_1_ u31_b 470
+Vr77_1 transceivers_transceiver_pair2_2bias_p r77_1_ 0
+Rr77 r77_1_ u31_a 470
+Vr78_1 u30_b r78_1_ 0
+Rr78 r78_1_ port_3_data_1_n 10
+Vr79_1 u30_a r79_1_ 0
+Rr79 r79_1_ port_3_data_1_p 10
+Vr80_1 u31_b r80_1_ 0
+Rr80 r80_1_ port_3_data_2_n 10
+Vr81_1 u31_a r81_1_ 0
+Rr81 r81_1_ port_3_data_2_p 10
+Vr82_1 port_3_data_1_p r82_1_ 0
+Rr82 r82_1_ port_3_data_1_n 137
+Vr83_1 port_3_data_2_p r83_1_ 0
+Rr83 r83_1_ port_3_data_2_n 137
+Vr84_1 transceivers_transceiver_pair3_1bias_n r84_1_ 0
+Rr84 r84_1_ u34_b 470
+Vr85_1 transceivers_transceiver_pair3_1bias_p r85_1_ 0
+Rr85 r85_1_ u34_a 470
+Vr86_1 transceivers_transceiver_pair3_2bias_n r86_1_ 0
+Rr86 r86_1_ u35_b 470
+Vr87_1 transceivers_transceiver_pair3_2bias_p r87_1_ 0
+Rr87 r87_1_ u35_a 470
+Vr88_1 u34_b r88_1_ 0
+Rr88 r88_1_ port_4_data_1_n 10
+Vr89_1 u34_a r89_1_ 0
+Rr89 r89_1_ port_4_data_1_p 10
+Vr90_1 u35_b r90_1_ 0
+Rr90 r90_1_ port_4_data_2_n 10
+Vr91_1 u35_a r91_1_ 0
+Rr91 r91_1_ port_4_data_2_p 10
+Vr92_1 port_4_data_1_p r92_1_ 0
+Rr92 r92_1_ port_4_data_1_n 137
+Vr93_1 port_4_data_2_p r93_1_ 0
+Rr93 r93_1_ port_4_data_2_n 137
+Vr94_1 transceivers_transceiver_pair4_1bias_n r94_1_ 0
+Rr94 r94_1_ u38_b 470
+Vr95_1 transceivers_transceiver_pair4_1bias_p r95_1_ 0
+Rr95 r95_1_ u38_a 470
+Vr96_1 transceivers_transceiver_pair4_2bias_n r96_1_ 0
+Rr96 r96_1_ u39_b 470
+Vr97_1 transceivers_transceiver_pair4_2bias_p r97_1_ 0
+Rr97 r97_1_ u39_a 470
+Vr98_1 u38_b r98_1_ 0
+Rr98 r98_1_ port_5_data_1_n 10
+Vr99_1 u38_a r99_1_ 0
+Rr99 r99_1_ port_5_data_1_p 10
+Vr100_1 u39_b r100_1_ 0
+Rr100 r100_1_ port_5_data_2_n 10
+Vr101_1 u39_a r101_1_ 0
+Rr101 r101_1_ port_5_data_2_p 10
+Vr102_1 port_5_data_1_p r102_1_ 0
+Rr102 r102_1_ port_5_data_1_n 137
+Vr103_1 port_5_data_2_p r103_1_ 0
+Rr103 r103_1_ port_5_data_2_n 137
+Vr104_1 transceivers_transceiver_pair5_1bias_n r104_1_ 0
+Rr104 r104_1_ u42_b 470
+Vr105_1 transceivers_transceiver_pair5_1bias_p r105_1_ 0
+Rr105 r105_1_ u42_a 470
+Vr106_1 transceivers_transceiver_pair5_2bias_n r106_1_ 0
+Rr106 r106_1_ u43_b 470
+Vr107_1 transceivers_transceiver_pair5_2bias_p r107_1_ 0
+Rr107 r107_1_ u43_a 470
+Vr108_1 u42_b r108_1_ 0
+Rr108 r108_1_ port_6_data_1_n 10
+Vr109_1 u42_a r109_1_ 0
+Rr109 r109_1_ port_6_data_1_p 10
+Vr110_1 u43_b r110_1_ 0
+Rr110 r110_1_ port_6_data_2_n 10
+Vr111_1 u43_a r111_1_ 0
+Rr111 r111_1_ port_6_data_2_p 10
+Vr112_1 port_6_data_1_p r112_1_ 0
+Rr112 r112_1_ port_6_data_1_n 137
+Vr113_1 port_6_data_2_p r113_1_ 0
+Rr113 r113_1_ port_6_data_2_n 137
+Vr114_1 transceivers_transceiver_pair6_1bias_n r114_1_ 0
+Rr114 r114_1_ u46_b 470
+Vr115_1 transceivers_transceiver_pair6_1bias_p r115_1_ 0
+Rr115 r115_1_ u46_a 470
+Vr116_1 transceivers_transceiver_pair6_2bias_n r116_1_ 0
+Rr116 r116_1_ u47_b 470
+Vr117_1 transceivers_transceiver_pair6_2bias_p r117_1_ 0
+Rr117 r117_1_ u47_a 470
+Vr118_1 u46_b r118_1_ 0
+Rr118 r118_1_ port_7_data_1_n 10
+Vr119_1 u46_a r119_1_ 0
+Rr119 r119_1_ port_7_data_1_p 10
+Vr120_1 u47_b r120_1_ 0
+Rr120 r120_1_ port_7_data_2_n 10
+Vr121_1 u47_a r121_1_ 0
+Rr121 r121_1_ port_7_data_2_p 10
+Vr122_1 port_7_data_1_p r122_1_ 0
+Rr122 r122_1_ port_7_data_1_n 137
+Vr123_1 port_7_data_2_p r123_1_ 0
+Rr123 r123_1_ port_7_data_2_n 137
+Vr124_1 transceivers_transceiver_pair7_1bias_n r124_1_ 0
+Rr124 r124_1_ u50_b 470
+Vr125_1 transceivers_transceiver_pair7_1bias_p r125_1_ 0
+Rr125 r125_1_ u50_a 470
+Vr126_1 transceivers_transceiver_pair7_2bias_n r126_1_ 0
+Rr126 r126_1_ u61_b 470
+Vr127_1 transceivers_transceiver_pair7_2bias_p r127_1_ 0
+Rr127 r127_1_ u61_a 470
+Vr128_1 u50_b r128_1_ 0
+Rr128 r128_1_ port_8_data_1_n 10
+Vr129_1 u50_a r129_1_ 0
+Rr129 r129_1_ port_8_data_1_p 10
+Vr130_1 u61_b r130_1_ 0
+Rr130 r130_1_ port_8_data_2_n 10
+Vr131_1 u61_a r131_1_ 0
+Rr131 r131_1_ port_8_data_2_p 10
+Vr132_1 port_8_data_1_p r132_1_ 0
+Rr132 r132_1_ port_8_data_1_n 137
+Vr133_1 port_8_data_2_p r133_1_ 0
+Rr133 r133_1_ port_8_data_2_n 137
+Vr160_1 v5v_port r160_1_ 0
+Rr160 r160_1_ 5v_port_sense 10000
+Vr161_1 5v_port_sense r161_1_ 0
+Rr161 r161_1_ 0 10000
+Vr162_1 u65_fb r162_1_ 0
+Rr162 r162_1_ v5v_port 100000
+Vr163_1 0 r163_1_ 0
+Rr163 r163_1_ u65_fb 12400
+Vr243_1 v5v_logic r243_1_ 0
+Rr243 r243_1_ 5v_logic_sense 10000
+Vr244_1 5v_logic_sense r244_1_ 0
+Rr244 r244_1_ 0 10000
+Vr245_1 u82_fb r245_1_ 0
+Rr245 r245_1_ v5v_logic 100000
+Vr246_1 0 r246_1_ 0
+Rr246 r246_1_ u82_fb 13300
+Vr247_1 0 r247_1_ 0
+Rr247 r247_1_ port_5v_power_en 10000
+Vr248_1 0 r248_1_ 0
+Rr248 r248_1_ logic_5v_power_en 10000
+Vr249_1 hv_bank_1_current_sense r249_1_ 0
+Rr249 r249_1_ 0 330
+Vr250_1 hv_bank_2_current_sense r250_1_ 0
+Rr250 r250_1_ 0 330
+Vr251_1 lv_bank_2_current_sense r251_1_ 0
+Rr251 r251_1_ 0 330
+Vr252_1 lv_bank_1_current_sense r252_1_ 0
+Rr252 r252_1_ 0 330
+Vr253_1 transceivers_port_power_current_limit_mux_cl_1 r253_1_ 0
+Rr253 r253_1_ vh_bank_1_cl_0_25a 8060
+Vr254_1 transceivers_port_power_current_limit_mux_cl_1 r254_1_ 0
+Rr254 r254_1_ vh_bank_1_cl_0_5a 4020
+Vr255_1 transceivers_port_power_current_limit_mux_cl_1 r255_1_ 0
+Rr255 r255_1_ vh_bank_1_cl_1a 2000
+Vr256_1 transceivers_port_power_current_limit_mux_cl_1 r256_1_ 0
+Rr256 r256_1_ vh_bank_1_cl_2a 1000
+Vr257_1 transceivers_port_power_current_limit_mux_cl_1 r257_1_ 0
+Rr257 r257_1_ 0 8060
+Vr262_1 transceivers_port_power_current_limit_mux_cl_2 r262_1_ 0
+Rr262 r262_1_ 0 8060
+Vr264_1 transceivers_port_power_current_limit_mux_cl_2 r264_1_ 0
+Rr264 r264_1_ vh_bank_2_cl_0_25a 8060
+Vr266_1 transceivers_port_power_current_limit_mux_cl_2 r266_1_ 0
+Rr266 r266_1_ vh_bank_2_cl_0_5a 4020
+Vr268_1 transceivers_port_power_current_limit_mux_cl_2 r268_1_ 0
+Rr268 r268_1_ vh_bank_2_cl_1a 2000
+Vr270_1 transceivers_port_power_current_limit_mux_cl_2 r270_1_ 0
+Rr270 r270_1_ vh_bank_2_cl_2a 1000
+Vr271_1 transceivers_port_power_current_limit_mux1_cl_1 r271_1_ 0
+Rr271 r271_1_ 0 8060
+Vr272_1 transceivers_port_power_current_limit_mux1_cl_2 r272_1_ 0
+Rr272 r272_1_ 0 8060
+Vr275_1 transceivers_port_power_current_limit_mux1_cl_1 r275_1_ 0
+Rr275 r275_1_ vl_bank_1_cl_0_25a 8060
+Vr276_1 transceivers_port_power_current_limit_mux1_cl_2 r276_1_ 0
+Rr276 r276_1_ vl_bank_2_cl_0_25a 8060
+Vr279_1 transceivers_port_power_current_limit_mux1_cl_1 r279_1_ 0
+Rr279 r279_1_ vl_bank_1_cl_0_5a 4020
+Vr280_1 transceivers_port_power_current_limit_mux1_cl_2 r280_1_ 0
+Rr280 r280_1_ vl_bank_2_cl_0_5a 4020
+Vr283_1 transceivers_port_power_current_limit_mux1_cl_1 r283_1_ 0
+Rr283 r283_1_ vl_bank_1_cl_1a 2000
+Vr284_1 transceivers_port_power_current_limit_mux1_cl_2 r284_1_ 0
+Rr284 r284_1_ vl_bank_2_cl_1a 2000
+Vr287_1 transceivers_port_power_current_limit_mux1_cl_1 r287_1_ 0
+Rr287 r287_1_ vl_bank_1_cl_2a 1000
+Vr288_1 transceivers_port_power_current_limit_mux1_cl_2 r288_1_ 0
+Rr288 r288_1_ vl_bank_2_cl_2a 1000
+Vr353_1 port_1_1bias_n_oe_n r353_1_ 0
+Rr353 r353_1_ v3_3v 10000
+Vr354_1 port_1_1bias_p_oe_n r354_1_ 0
+Rr354 r354_1_ v3_3v 10000
+Vr355_1 port_1_2bias_n_oe_n r355_1_ 0
+Rr355 r355_1_ v3_3v 10000
+Vr356_1 port_1_2bias_p_oe_n r356_1_ 0
+Rr356 r356_1_ v3_3v 10000
+Vr357_1 fpga_port_1_pin_1 r357_1_ 0
+Rr357 r357_1_ 0 10000
+Vr358_1 fpga_port_1_pin_3 r358_1_ 0
+Rr358 r358_1_ 0 10000
+Vr359_1 port_2_1bias_n_oe_n r359_1_ 0
+Rr359 r359_1_ v3_3v 10000
+Vr360_1 port_2_1bias_p_oe_n r360_1_ 0
+Rr360 r360_1_ v3_3v 10000
+Vr361_1 port_2_2bias_n_oe_n r361_1_ 0
+Rr361 r361_1_ v3_3v 10000
+Vr362_1 port_2_2bias_p_oe_n r362_1_ 0
+Rr362 r362_1_ v3_3v 10000
+Vr363_1 fpga_port_2_pin_1 r363_1_ 0
+Rr363 r363_1_ 0 10000
+Vr364_1 fpga_port_2_pin_3 r364_1_ 0
+Rr364 r364_1_ 0 10000
+Vr365_1 port_3_1bias_n_oe_n r365_1_ 0
+Rr365 r365_1_ v3_3v 10000
+Vr366_1 port_3_1bias_p_oe_n r366_1_ 0
+Rr366 r366_1_ v3_3v 10000
+Vr367_1 port_3_2bias_n_oe_n r367_1_ 0
+Rr367 r367_1_ v3_3v 10000
+Vr368_1 port_3_2bias_p_oe_n r368_1_ 0
+Rr368 r368_1_ v3_3v 10000
+Vr369_1 fpga_port_3_pin_1 r369_1_ 0
+Rr369 r369_1_ 0 10000
+Vr370_1 fpga_port_3_pin_3 r370_1_ 0
+Rr370 r370_1_ 0 10000
+Vr371_1 port_4_1bias_n_oe_n r371_1_ 0
+Rr371 r371_1_ v3_3v 10000
+Vr372_1 port_4_1bias_p_oe_n r372_1_ 0
+Rr372 r372_1_ v3_3v 10000
+Vr373_1 port_4_2bias_n_oe_n r373_1_ 0
+Rr373 r373_1_ v3_3v 10000
+Vr374_1 port_4_2bias_p_oe_n r374_1_ 0
+Rr374 r374_1_ v3_3v 10000
+Vr375_1 fpga_port_4_pin_1 r375_1_ 0
+Rr375 r375_1_ 0 10000
+Vr376_1 fpga_port_4_pin_3 r376_1_ 0
+Rr376 r376_1_ 0 10000
+Vr377_1 port_5_1bias_n_oe_n r377_1_ 0
+Rr377 r377_1_ v3_3v 10000
+Vr378_1 port_5_1bias_p_oe_n r378_1_ 0
+Rr378 r378_1_ v3_3v 10000
+Vr379_1 port_5_2bias_n_oe_n r379_1_ 0
+Rr379 r379_1_ v3_3v 10000
+Vr380_1 port_5_2bias_p_oe_n r380_1_ 0
+Rr380 r380_1_ v3_3v 10000
+Vr381_1 fpga_port_5_pin_1 r381_1_ 0
+Rr381 r381_1_ 0 10000
+Vr382_1 fpga_port_5_pin_3 r382_1_ 0
+Rr382 r382_1_ 0 10000
+Vr383_1 port_6_1bias_n_oe_n r383_1_ 0
+Rr383 r383_1_ v3_3v 10000
+Vr384_1 port_6_1bias_p_oe_n r384_1_ 0
+Rr384 r384_1_ v3_3v 10000
+Vr385_1 tx_passthrough_enable r385_1_ 0
+Rr385 r385_1_ 0 10000
+Vr386_1 rx_passthrough_enable r386_1_ 0
+Rr386 r386_1_ 0 10000
+Vr387_1 v3_3v r387_1_ 0
+Rr387 r387_1_ x1_vcon 10000
+Vr388_1 x1_vcon r388_1_ 0
+Rr388 r388_1_ 0 10000
+Vr389_1 vl_bank_1_en1 r389_1_ 0
+Rr389 r389_1_ u22_en1 10000
+Vr390_1 vl_bank_1_en2 r390_1_ 0
+Rr390 r390_1_ u22_en2 10000
+Vr391_1 vl_bank_1_en3 r391_1_ 0
+Rr391 r391_1_ u22_en3 10000
+Vr392_1 vl_bank_1_en4 r392_1_ 0
+Rr392 r392_1_ u22_en4 10000
+Vr393_1 vl_bank_2_en1 r393_1_ 0
+Rr393 r393_1_ u23_en1 10000
+Vr394_1 vl_bank_2_en2 r394_1_ 0
+Rr394 r394_1_ u23_en2 10000
+Vr395_1 vl_bank_2_en3 r395_1_ 0
+Rr395 r395_1_ u23_en3 10000
+Vr396_1 vl_bank_2_en4 r396_1_ 0
+Rr396 r396_1_ u23_en4 10000
+Vr397_1 vh_bank_2_en1 r397_1_ 0
+Rr397 r397_1_ u19_en1 10000
+Vr398_1 vh_bank_2_en2 r398_1_ 0
+Rr398 r398_1_ u19_en2 10000
+Vr399_1 vh_bank_2_en3 r399_1_ 0
+Rr399 r399_1_ u19_en3 10000
+Vr400_1 vh_bank_2_en4 r400_1_ 0
+Rr400 r400_1_ u19_en4 10000
+Vr401_1 vh_bank_1_en1 r401_1_ 0
+Rr401 r401_1_ u15_en1 10000
+Vr402_1 vh_bank_1_en2 r402_1_ 0
+Rr402 r402_1_ u15_en2 10000
+Vr403_1 vh_bank_1_en3 r403_1_ 0
+Rr403 r403_1_ u15_en3 10000
+Vr404_1 vh_bank_1_en4 r404_1_ 0
+Rr404 r404_1_ u15_en4 10000
+Vr405_1 port_6_2bias_n_oe_n r405_1_ 0
+Rr405 r405_1_ v3_3v 10000
+Vr406_1 port_6_2bias_p_oe_n r406_1_ 0
+Rr406 r406_1_ v3_3v 10000
+Vr407_1 fpga_port_6_pin_1 r407_1_ 0
+Rr407 r407_1_ 0 10000
+Vr408_1 fpga_port_6_pin_3 r408_1_ 0
+Rr408 r408_1_ 0 10000
+Vr409_1 port_7_1bias_n_oe_n r409_1_ 0
+Rr409 r409_1_ v3_3v 10000
+Vr410_1 port_7_1bias_p_oe_n r410_1_ 0
+Rr410 r410_1_ v3_3v 10000
+Vr411_1 port_7_2bias_n_oe_n r411_1_ 0
+Rr411 r411_1_ v3_3v 10000
+Vr412_1 port_7_2bias_p_oe_n r412_1_ 0
+Rr412 r412_1_ v3_3v 10000
+Vr413_1 fpga_port_7_pin_1 r413_1_ 0
+Rr413 r413_1_ 0 10000
+Vr414_1 fpga_port_7_pin_3 r414_1_ 0
+Rr414 r414_1_ 0 10000
+Vr415_1 port_8_1bias_n_oe_n r415_1_ 0
+Rr415 r415_1_ v3_3v 10000
+Vr416_1 port_8_1bias_p_oe_n r416_1_ 0
+Rr416 r416_1_ v3_3v 10000
+Vr417_1 port_8_2bias_n_oe_n r417_1_ 0
+Rr417 r417_1_ v3_3v 10000
+Vr418_1 port_8_2bias_p_oe_n r418_1_ 0
+Rr418 r418_1_ v3_3v 10000
+Vr419_1 fpga_port_8_pin_1 r419_1_ 0
+Rr419 r419_1_ 0 10000
+Vr420_1 fpga_port_8_pin_3 r420_1_ 0
+Rr420 r420_1_ 0 10000
+Vr421_1 v3_3v r421_1_ 0
+Rr421 r421_1_ tx_loop 10000
+Vr422_1 v3_3v r422_1_ 0
+Rr422 r422_1_ tx 10000
+Vr423_1 v3_3v r423_1_ 0
+Rr423 r423_1_ module_rx 10000
+Vu1_1 v3_3v u1_1_ 0
+Vu1_13 v3_3v u1_13_ 0
+Vu1_19 v3_3v u1_19_ 0
+Vu1_32 v3_3v u1_32_ 0
+Vu1_48 v3_3v u1_48_ 0
+Vu1_64 v3_3v u1_64_ 0
+Vu1_12 0 u1_12_ 0
+Vu1_18 0 u1_18_ 0
+Vu1_31 0 u1_31_ 0
+Vu1_47 0 u1_47_ 0
+Vu1_63 0 u1_63_ 0
+XU1 u1_1_ u1_13_ u1_19_ u1_32_ u1_48_ u1_64_ u1_12_ u1_18_ u1_31_ u1_47_ u1_63_ STM32F411RETX
+Vu9_1 v3_3v u9_1_ 0
+Vu9_2 0 u9_2_ 0
+Vu9_3 fpga_port_1_pin_0 u9_3_ 0
+Vu9_4 u11_di u9_4_ 0
+Vu9_5 fpga_port_1_pin_1 u9_5_ 0
+Vu9_6 v5v_logic u9_6_ 0
+XU9 u9_1_ u9_2_ u9_3_ u9_4_ u9_5_ u9_6_ SN74LVC1T45DCK
+Vu10_1 v3_3v u10_1_ 0
+Vu10_2 0 u10_2_ 0
+Vu10_3 fpga_port_1_pin_2 u10_3_ 0
+Vu10_4 u10_b u10_4_ 0
+Vu10_5 fpga_port_1_pin_3 u10_5_ 0
+Vu10_6 v5v_logic u10_6_ 0
+XU10 u10_1_ u10_2_ u10_3_ u10_4_ u10_5_ u10_6_ SN74LVC1T45DCK
+Vu11_1 u11_di u11_1_ 0
+Vu11_2 fpga_port_1_pin_1 u11_2_ 0
+Vu11_3 fpga_port_1_pin_1 u11_3_ 0
+Vu11_4 u11_di u11_4_ 0
+Vu11_5 0 u11_5_ 0
+Vu11_6 u11_a u11_6_ 0
+Vu11_7 u11_b u11_7_ 0
+Vu11_8 v5v_logic u11_8_ 0
+XU11 u11_1_ u11_2_ u11_3_ u11_4_ u11_5_ u11_6_ u11_7_ u11_8_ THVD1420D
+Vu12_1 u10_b u12_1_ 0
+Vu12_2 fpga_port_1_pin_3 u12_2_ 0
+Vu12_3 fpga_port_1_pin_3 u12_3_ 0
+Vu12_4 u10_b u12_4_ 0
+Vu12_5 0 u12_5_ 0
+Vu12_6 u12_a u12_6_ 0
+Vu12_7 u12_b u12_7_ 0
+Vu12_8 v5v_logic u12_8_ 0
+XU12 u12_1_ u12_2_ u12_3_ u12_4_ u12_5_ u12_6_ u12_7_ u12_8_ THVD1420D
+Vu13_50 v3_3v u13_50_ 0
+Vu13_100 v3_3v u13_100_ 0
+Vu13_26 v3_3v u13_26_ 0
+Vu13_46 v3_3v u13_46_ 0
+Vu13_6 0 u13_6_ 0
+Vu13_33 0 u13_33_ 0
+Vu13_44 0 u13_44_ 0
+Vu13_92 0 u13_92_ 0
+XU13 u13_50_ u13_100_ u13_26_ u13_46_ u13_6_ u13_33_ u13_44_ u13_92_ LCMXO2-640HC-4TG100I
+Vu15_1 u15_en3 u15_1_ 0
+Vu15_2 u15_en4 u15_2_ 0
+Vu15_27 u15_en1 u15_27_ 0
+Vu15_28 u15_en2 u15_28_ 0
+Vu15_9 0 u15_9_ 0
+Vu15_12 d11_a u15_12_ 0
+Vu15_14 d9_a u15_14_ 0
+Vu15_17 d12_k u15_17_ 0
+Vu15_22 d8_a u15_22_ 0
+Vu15_24 d10_a u15_24_ 0
+XU15 u15_1_ u15_2_ u15_27_ u15_28_ u15_9_ u15_12_ u15_14_ u15_17_ u15_22_ u15_24_ TPS274160BRLHR
+Vu16_1 v3_3v u16_1_ 0
+Vu16_2 0 u16_2_ 0
+Vu16_3 fpga_port_2_pin_0 u16_3_ 0
+Vu16_4 u16_b u16_4_ 0
+Vu16_5 fpga_port_2_pin_1 u16_5_ 0
+Vu16_6 v5v_logic u16_6_ 0
+XU16 u16_1_ u16_2_ u16_3_ u16_4_ u16_5_ u16_6_ SN74LVC1T45DCK
+Vu17_1 v3_3v u17_1_ 0
+Vu17_2 0 u17_2_ 0
+Vu17_3 fpga_port_2_pin_2 u17_3_ 0
+Vu17_4 u17_b u17_4_ 0
+Vu17_5 fpga_port_2_pin_3 u17_5_ 0
+Vu17_6 v5v_logic u17_6_ 0
+XU17 u17_1_ u17_2_ u17_3_ u17_4_ u17_5_ u17_6_ SN74LVC1T45DCK
+Vu19_1 u19_en3 u19_1_ 0
+Vu19_2 u19_en4 u19_2_ 0
+Vu19_27 u19_en1 u19_27_ 0
+Vu19_28 u19_en2 u19_28_ 0
+Vu19_9 0 u19_9_ 0
+Vu19_12 d13_a u19_12_ 0
+Vu19_14 d16_a u19_14_ 0
+Vu19_17 d14_k u19_17_ 0
+Vu19_22 d17_a u19_22_ 0
+Vu19_24 d15_a u19_24_ 0
+XU19 u19_1_ u19_2_ u19_27_ u19_28_ u19_9_ u19_12_ u19_14_ u19_17_ u19_22_ u19_24_ TPS274160BRLHR
+Vu22_1 u22_en3 u22_1_ 0
+Vu22_2 u22_en4 u22_2_ 0
+Vu22_27 u22_en1 u22_27_ 0
+Vu22_28 u22_en2 u22_28_ 0
+Vu22_9 0 u22_9_ 0
+Vu22_12 d22_a u22_12_ 0
+Vu22_14 d24_a u22_14_ 0
+Vu22_17 d20_k u22_17_ 0
+Vu22_22 d26_a u22_22_ 0
+Vu22_24 d18_a u22_24_ 0
+XU22 u22_1_ u22_2_ u22_27_ u22_28_ u22_9_ u22_12_ u22_14_ u22_17_ u22_22_ u22_24_ TPS274160BRLHR
+Vu23_1 u23_en3 u23_1_ 0
+Vu23_2 u23_en4 u23_2_ 0
+Vu23_27 u23_en1 u23_27_ 0
+Vu23_28 u23_en2 u23_28_ 0
+Vu23_9 0 u23_9_ 0
+Vu23_12 d27_a u23_12_ 0
+Vu23_14 d25_a u23_14_ 0
+Vu23_17 d21_k u23_17_ 0
+Vu23_22 d23_a u23_22_ 0
+Vu23_24 d19_a u23_24_ 0
+XU23 u23_1_ u23_2_ u23_27_ u23_28_ u23_9_ u23_12_ u23_14_ u23_17_ u23_22_ u23_24_ TPS274160BRLHR
+Vu26_1 u16_b u26_1_ 0
+Vu26_2 fpga_port_2_pin_1 u26_2_ 0
+Vu26_3 fpga_port_2_pin_1 u26_3_ 0
+Vu26_4 u16_b u26_4_ 0
+Vu26_5 0 u26_5_ 0
+Vu26_6 u26_a u26_6_ 0
+Vu26_7 u26_b u26_7_ 0
+Vu26_8 v5v_logic u26_8_ 0
+XU26 u26_1_ u26_2_ u26_3_ u26_4_ u26_5_ u26_6_ u26_7_ u26_8_ THVD1420D
+Vu27_1 u17_b u27_1_ 0
+Vu27_2 fpga_port_2_pin_3 u27_2_ 0
+Vu27_3 fpga_port_2_pin_3 u27_3_ 0
+Vu27_4 u17_b u27_4_ 0
+Vu27_5 0 u27_5_ 0
+Vu27_6 u27_a u27_6_ 0
+Vu27_7 u27_b u27_7_ 0
+Vu27_8 v5v_logic u27_8_ 0
+XU27 u27_1_ u27_2_ u27_3_ u27_4_ u27_5_ u27_6_ u27_7_ u27_8_ THVD1420D
+Vu28_1 v3_3v u28_1_ 0
+Vu28_2 0 u28_2_ 0
+Vu28_3 fpga_port_3_pin_0 u28_3_ 0
+Vu28_4 u28_b u28_4_ 0
+Vu28_5 fpga_port_3_pin_1 u28_5_ 0
+Vu28_6 v5v_logic u28_6_ 0
+XU28 u28_1_ u28_2_ u28_3_ u28_4_ u28_5_ u28_6_ SN74LVC1T45DCK
+Vu29_1 v3_3v u29_1_ 0
+Vu29_2 0 u29_2_ 0
+Vu29_3 fpga_port_3_pin_2 u29_3_ 0
+Vu29_4 u29_b u29_4_ 0
+Vu29_5 fpga_port_3_pin_3 u29_5_ 0
+Vu29_6 v5v_logic u29_6_ 0
+XU29 u29_1_ u29_2_ u29_3_ u29_4_ u29_5_ u29_6_ SN74LVC1T45DCK
+Vu30_1 u28_b u30_1_ 0
+Vu30_2 fpga_port_3_pin_1 u30_2_ 0
+Vu30_3 fpga_port_3_pin_1 u30_3_ 0
+Vu30_4 u28_b u30_4_ 0
+Vu30_5 0 u30_5_ 0
+Vu30_6 u30_a u30_6_ 0
+Vu30_7 u30_b u30_7_ 0
+Vu30_8 v5v_logic u30_8_ 0
+XU30 u30_1_ u30_2_ u30_3_ u30_4_ u30_5_ u30_6_ u30_7_ u30_8_ THVD1420D
+Vu31_1 u29_b u31_1_ 0
+Vu31_2 fpga_port_3_pin_3 u31_2_ 0
+Vu31_3 fpga_port_3_pin_3 u31_3_ 0
+Vu31_4 u29_b u31_4_ 0
+Vu31_5 0 u31_5_ 0
+Vu31_6 u31_a u31_6_ 0
+Vu31_7 u31_b u31_7_ 0
+Vu31_8 v5v_logic u31_8_ 0
+XU31 u31_1_ u31_2_ u31_3_ u31_4_ u31_5_ u31_6_ u31_7_ u31_8_ THVD1420D
+Vu32_1 v3_3v u32_1_ 0
+Vu32_2 0 u32_2_ 0
+Vu32_3 fpga_port_4_pin_0 u32_3_ 0
+Vu32_4 u32_b u32_4_ 0
+Vu32_5 fpga_port_4_pin_1 u32_5_ 0
+Vu32_6 v5v_logic u32_6_ 0
+XU32 u32_1_ u32_2_ u32_3_ u32_4_ u32_5_ u32_6_ SN74LVC1T45DCK
+Vu33_1 v3_3v u33_1_ 0
+Vu33_2 0 u33_2_ 0
+Vu33_3 fpga_port_4_pin_2 u33_3_ 0
+Vu33_4 u33_b u33_4_ 0
+Vu33_5 fpga_port_4_pin_3 u33_5_ 0
+Vu33_6 v5v_logic u33_6_ 0
+XU33 u33_1_ u33_2_ u33_3_ u33_4_ u33_5_ u33_6_ SN74LVC1T45DCK
+Vu34_1 u32_b u34_1_ 0
+Vu34_2 fpga_port_4_pin_1 u34_2_ 0
+Vu34_3 fpga_port_4_pin_1 u34_3_ 0
+Vu34_4 u32_b u34_4_ 0
+Vu34_5 0 u34_5_ 0
+Vu34_6 u34_a u34_6_ 0
+Vu34_7 u34_b u34_7_ 0
+Vu34_8 v5v_logic u34_8_ 0
+XU34 u34_1_ u34_2_ u34_3_ u34_4_ u34_5_ u34_6_ u34_7_ u34_8_ THVD1420D
+Vu35_1 u33_b u35_1_ 0
+Vu35_2 fpga_port_4_pin_3 u35_2_ 0
+Vu35_3 fpga_port_4_pin_3 u35_3_ 0
+Vu35_4 u33_b u35_4_ 0
+Vu35_5 0 u35_5_ 0
+Vu35_6 u35_a u35_6_ 0
+Vu35_7 u35_b u35_7_ 0
+Vu35_8 v5v_logic u35_8_ 0
+XU35 u35_1_ u35_2_ u35_3_ u35_4_ u35_5_ u35_6_ u35_7_ u35_8_ THVD1420D
+Vu36_1 v3_3v u36_1_ 0
+Vu36_2 0 u36_2_ 0
+Vu36_3 fpga_port_5_pin_0 u36_3_ 0
+Vu36_4 u36_b u36_4_ 0
+Vu36_5 fpga_port_5_pin_1 u36_5_ 0
+Vu36_6 v5v_logic u36_6_ 0
+XU36 u36_1_ u36_2_ u36_3_ u36_4_ u36_5_ u36_6_ SN74LVC1T45DCK
+Vu37_1 v3_3v u37_1_ 0
+Vu37_2 0 u37_2_ 0
+Vu37_3 fpga_port_5_pin_2 u37_3_ 0
+Vu37_4 u37_b u37_4_ 0
+Vu37_5 fpga_port_5_pin_3 u37_5_ 0
+Vu37_6 v5v_logic u37_6_ 0
+XU37 u37_1_ u37_2_ u37_3_ u37_4_ u37_5_ u37_6_ SN74LVC1T45DCK
+Vu38_1 u36_b u38_1_ 0
+Vu38_2 fpga_port_5_pin_1 u38_2_ 0
+Vu38_3 fpga_port_5_pin_1 u38_3_ 0
+Vu38_4 u36_b u38_4_ 0
+Vu38_5 0 u38_5_ 0
+Vu38_6 u38_a u38_6_ 0
+Vu38_7 u38_b u38_7_ 0
+Vu38_8 v5v_logic u38_8_ 0
+XU38 u38_1_ u38_2_ u38_3_ u38_4_ u38_5_ u38_6_ u38_7_ u38_8_ THVD1420D
+Vu39_1 u37_b u39_1_ 0
+Vu39_2 fpga_port_5_pin_3 u39_2_ 0
+Vu39_3 fpga_port_5_pin_3 u39_3_ 0
+Vu39_4 u37_b u39_4_ 0
+Vu39_5 0 u39_5_ 0
+Vu39_6 u39_a u39_6_ 0
+Vu39_7 u39_b u39_7_ 0
+Vu39_8 v5v_logic u39_8_ 0
+XU39 u39_1_ u39_2_ u39_3_ u39_4_ u39_5_ u39_6_ u39_7_ u39_8_ THVD1420D
+Vu40_1 v3_3v u40_1_ 0
+Vu40_2 0 u40_2_ 0
+Vu40_3 fpga_port_6_pin_0 u40_3_ 0
+Vu40_4 u40_b u40_4_ 0
+Vu40_5 fpga_port_6_pin_1 u40_5_ 0
+Vu40_6 v5v_logic u40_6_ 0
+XU40 u40_1_ u40_2_ u40_3_ u40_4_ u40_5_ u40_6_ SN74LVC1T45DCK
+Vu41_1 v3_3v u41_1_ 0
+Vu41_2 0 u41_2_ 0
+Vu41_3 fpga_port_6_pin_2 u41_3_ 0
+Vu41_4 u41_b u41_4_ 0
+Vu41_5 fpga_port_6_pin_3 u41_5_ 0
+Vu41_6 v5v_logic u41_6_ 0
+XU41 u41_1_ u41_2_ u41_3_ u41_4_ u41_5_ u41_6_ SN74LVC1T45DCK
+Vu42_1 u40_b u42_1_ 0
+Vu42_2 fpga_port_6_pin_1 u42_2_ 0
+Vu42_3 fpga_port_6_pin_1 u42_3_ 0
+Vu42_4 u40_b u42_4_ 0
+Vu42_5 0 u42_5_ 0
+Vu42_6 u42_a u42_6_ 0
+Vu42_7 u42_b u42_7_ 0
+Vu42_8 v5v_logic u42_8_ 0
+XU42 u42_1_ u42_2_ u42_3_ u42_4_ u42_5_ u42_6_ u42_7_ u42_8_ THVD1420D
+Vu43_1 u41_b u43_1_ 0
+Vu43_2 fpga_port_6_pin_3 u43_2_ 0
+Vu43_3 fpga_port_6_pin_3 u43_3_ 0
+Vu43_4 u41_b u43_4_ 0
+Vu43_5 0 u43_5_ 0
+Vu43_6 u43_a u43_6_ 0
+Vu43_7 u43_b u43_7_ 0
+Vu43_8 v5v_logic u43_8_ 0
+XU43 u43_1_ u43_2_ u43_3_ u43_4_ u43_5_ u43_6_ u43_7_ u43_8_ THVD1420D
+Vu44_1 v3_3v u44_1_ 0
+Vu44_2 0 u44_2_ 0
+Vu44_3 fpga_port_7_pin_0 u44_3_ 0
+Vu44_4 u44_b u44_4_ 0
+Vu44_5 fpga_port_7_pin_1 u44_5_ 0
+Vu44_6 v5v_logic u44_6_ 0
+XU44 u44_1_ u44_2_ u44_3_ u44_4_ u44_5_ u44_6_ SN74LVC1T45DCK
+Vu45_1 v3_3v u45_1_ 0
+Vu45_2 0 u45_2_ 0
+Vu45_3 fpga_port_7_pin_2 u45_3_ 0
+Vu45_4 u45_b u45_4_ 0
+Vu45_5 fpga_port_7_pin_3 u45_5_ 0
+Vu45_6 v5v_logic u45_6_ 0
+XU45 u45_1_ u45_2_ u45_3_ u45_4_ u45_5_ u45_6_ SN74LVC1T45DCK
+Vu46_1 u44_b u46_1_ 0
+Vu46_2 fpga_port_7_pin_1 u46_2_ 0
+Vu46_3 fpga_port_7_pin_1 u46_3_ 0
+Vu46_4 u44_b u46_4_ 0
+Vu46_5 0 u46_5_ 0
+Vu46_6 u46_a u46_6_ 0
+Vu46_7 u46_b u46_7_ 0
+Vu46_8 v5v_logic u46_8_ 0
+XU46 u46_1_ u46_2_ u46_3_ u46_4_ u46_5_ u46_6_ u46_7_ u46_8_ THVD1420D
+Vu47_1 u45_b u47_1_ 0
+Vu47_2 fpga_port_7_pin_3 u47_2_ 0
+Vu47_3 fpga_port_7_pin_3 u47_3_ 0
+Vu47_4 u45_b u47_4_ 0
+Vu47_5 0 u47_5_ 0
+Vu47_6 u47_a u47_6_ 0
+Vu47_7 u47_b u47_7_ 0
+Vu47_8 v5v_logic u47_8_ 0
+XU47 u47_1_ u47_2_ u47_3_ u47_4_ u47_5_ u47_6_ u47_7_ u47_8_ THVD1420D
+Vu48_1 v3_3v u48_1_ 0
+Vu48_2 0 u48_2_ 0
+Vu48_3 fpga_port_8_pin_0 u48_3_ 0
+Vu48_4 u48_b u48_4_ 0
+Vu48_5 fpga_port_8_pin_1 u48_5_ 0
+Vu48_6 v5v_logic u48_6_ 0
+XU48 u48_1_ u48_2_ u48_3_ u48_4_ u48_5_ u48_6_ SN74LVC1T45DCK
+Vu49_1 v3_3v u49_1_ 0
+Vu49_2 0 u49_2_ 0
+Vu49_3 fpga_port_8_pin_2 u49_3_ 0
+Vu49_4 u49_b u49_4_ 0
+Vu49_5 fpga_port_8_pin_3 u49_5_ 0
+Vu49_6 v5v_logic u49_6_ 0
+XU49 u49_1_ u49_2_ u49_3_ u49_4_ u49_5_ u49_6_ SN74LVC1T45DCK
+Vu50_1 u48_b u50_1_ 0
+Vu50_2 fpga_port_8_pin_1 u50_2_ 0
+Vu50_3 fpga_port_8_pin_1 u50_3_ 0
+Vu50_4 u48_b u50_4_ 0
+Vu50_5 0 u50_5_ 0
+Vu50_6 u50_a u50_6_ 0
+Vu50_7 u50_b u50_7_ 0
+Vu50_8 v5v_logic u50_8_ 0
+XU50 u50_1_ u50_2_ u50_3_ u50_4_ u50_5_ u50_6_ u50_7_ u50_8_ THVD1420D
+Vu61_1 u49_b u61_1_ 0
+Vu61_2 fpga_port_8_pin_3 u61_2_ 0
+Vu61_3 fpga_port_8_pin_3 u61_3_ 0
+Vu61_4 u49_b u61_4_ 0
+Vu61_5 0 u61_5_ 0
+Vu61_6 u61_a u61_6_ 0
+Vu61_7 u61_b u61_7_ 0
+Vu61_8 v5v_logic u61_8_ 0
+XU61 u61_1_ u61_2_ u61_3_ u61_4_ u61_5_ u61_6_ u61_7_ u61_8_ THVD1420D
+Vu65_1 0 u65_1_ 0
+Vu65_2 u65_sw u65_2_ 0
+Vu65_3 v24v u65_3_ 0
+Vu65_4 u65_fb u65_4_ 0
+Vu65_5 port_5v_power_en u65_5_ 0
+Vu65_6 u65_cb u65_6_ 0
+XU65 u65_1_ u65_2_ u65_3_ u65_4_ u65_5_ u65_6_ LMR51420YFDDCR
+Vu66_1 port_1_2bias_p_oe_n u66_1_ 0
+Vu66_2 port_1_2bias_p_data u66_2_ 0
+Vu66_3 transceivers_transceiver_pair_2bias_p u66_3_ 0
+Vu66_4 port_1_2bias_n_oe_n u66_4_ 0
+Vu66_5 port_1_2bias_n_data u66_5_ 0
+Vu66_6 transceivers_transceiver_pair_2bias_n u66_6_ 0
+Vu66_7 0 u66_7_ 0
+Vu66_8 transceivers_transceiver_pair_1bias_p u66_8_ 0
+Vu66_9 port_1_1bias_p_data u66_9_ 0
+Vu66_10 port_1_1bias_p_oe_n u66_10_ 0
+Vu66_11 transceivers_transceiver_pair_1bias_n u66_11_ 0
+Vu66_12 port_1_1bias_n_data u66_12_ 0
+Vu66_13 port_1_1bias_n_oe_n u66_13_ 0
+Vu66_14 v5v_logic u66_14_ 0
+XU66 u66_1_ u66_2_ u66_3_ u66_4_ u66_5_ u66_6_ u66_7_ u66_8_ u66_9_ u66_10_ u66_11_ u66_12_ u66_13_ u66_14_ 74ACT125
+Vu67_1 port_2_2bias_p_oe_n u67_1_ 0
+Vu67_2 port_2_2bias_p_data u67_2_ 0
+Vu67_3 transceivers_transceiver_pair1_2bias_p u67_3_ 0
+Vu67_4 port_2_2bias_n_oe_n u67_4_ 0
+Vu67_5 port_2_2bias_n_data u67_5_ 0
+Vu67_6 transceivers_transceiver_pair1_2bias_n u67_6_ 0
+Vu67_7 0 u67_7_ 0
+Vu67_8 transceivers_transceiver_pair1_1bias_p u67_8_ 0
+Vu67_9 port_2_1bias_p_data u67_9_ 0
+Vu67_10 port_2_1bias_p_oe_n u67_10_ 0
+Vu67_11 transceivers_transceiver_pair1_1bias_n u67_11_ 0
+Vu67_12 port_2_1bias_n_data u67_12_ 0
+Vu67_13 port_2_1bias_n_oe_n u67_13_ 0
+Vu67_14 v5v_logic u67_14_ 0
+XU67 u67_1_ u67_2_ u67_3_ u67_4_ u67_5_ u67_6_ u67_7_ u67_8_ u67_9_ u67_10_ u67_11_ u67_12_ u67_13_ u67_14_ 74ACT125
+Vu68_1 port_3_1bias_p_oe_n u68_1_ 0
+Vu68_2 port_3_1bias_p_data u68_2_ 0
+Vu68_3 transceivers_transceiver_pair2_1bias_p u68_3_ 0
+Vu68_4 port_3_1bias_n_oe_n u68_4_ 0
+Vu68_5 port_3_1bias_n_data u68_5_ 0
+Vu68_6 transceivers_transceiver_pair2_1bias_n u68_6_ 0
+Vu68_7 0 u68_7_ 0
+Vu68_8 transceivers_transceiver_pair2_2bias_n u68_8_ 0
+Vu68_9 port_3_2bias_n_data u68_9_ 0
+Vu68_10 port_3_2bias_n_oe_n u68_10_ 0
+Vu68_11 transceivers_transceiver_pair2_2bias_p u68_11_ 0
+Vu68_12 port_3_2bias_p_data u68_12_ 0
+Vu68_13 port_3_2bias_p_oe_n u68_13_ 0
+Vu68_14 v5v_logic u68_14_ 0
+XU68 u68_1_ u68_2_ u68_3_ u68_4_ u68_5_ u68_6_ u68_7_ u68_8_ u68_9_ u68_10_ u68_11_ u68_12_ u68_13_ u68_14_ 74ACT125
+Vu69_1 port_4_2bias_p_oe_n u69_1_ 0
+Vu69_2 port_4_2bias_p_data u69_2_ 0
+Vu69_3 transceivers_transceiver_pair3_2bias_p u69_3_ 0
+Vu69_4 port_4_1bias_n_oe_n u69_4_ 0
+Vu69_5 port_4_1bias_n_data u69_5_ 0
+Vu69_6 transceivers_transceiver_pair3_1bias_n u69_6_ 0
+Vu69_7 0 u69_7_ 0
+Vu69_8 transceivers_transceiver_pair3_1bias_p u69_8_ 0
+Vu69_9 port_4_1bias_p_data u69_9_ 0
+Vu69_10 port_4_1bias_p_oe_n u69_10_ 0
+Vu69_11 transceivers_transceiver_pair3_2bias_n u69_11_ 0
+Vu69_12 port_4_2bias_n_data u69_12_ 0
+Vu69_13 port_4_2bias_n_oe_n u69_13_ 0
+Vu69_14 v5v_logic u69_14_ 0
+XU69 u69_1_ u69_2_ u69_3_ u69_4_ u69_5_ u69_6_ u69_7_ u69_8_ u69_9_ u69_10_ u69_11_ u69_12_ u69_13_ u69_14_ 74ACT125
+Vu70_1 port_5_2bias_p_oe_n u70_1_ 0
+Vu70_2 port_5_2bias_p_data u70_2_ 0
+Vu70_3 transceivers_transceiver_pair4_2bias_p u70_3_ 0
+Vu70_4 port_5_1bias_p_oe_n u70_4_ 0
+Vu70_5 port_5_1bias_p_data u70_5_ 0
+Vu70_6 transceivers_transceiver_pair4_1bias_p u70_6_ 0
+Vu70_7 0 u70_7_ 0
+Vu70_8 transceivers_transceiver_pair4_2bias_n u70_8_ 0
+Vu70_9 port_5_2bias_n_data u70_9_ 0
+Vu70_10 port_5_2bias_n_oe_n u70_10_ 0
+Vu70_11 transceivers_transceiver_pair4_1bias_n u70_11_ 0
+Vu70_12 port_5_1bias_n_data u70_12_ 0
+Vu70_13 port_5_1bias_n_oe_n u70_13_ 0
+Vu70_14 v5v_logic u70_14_ 0
+XU70 u70_1_ u70_2_ u70_3_ u70_4_ u70_5_ u70_6_ u70_7_ u70_8_ u70_9_ u70_10_ u70_11_ u70_12_ u70_13_ u70_14_ 74ACT125
+Vu71_1 port_6_2bias_n_oe_n u71_1_ 0
+Vu71_2 port_6_2bias_n_data u71_2_ 0
+Vu71_3 transceivers_transceiver_pair5_2bias_n u71_3_ 0
+Vu71_4 port_6_1bias_n_oe_n u71_4_ 0
+Vu71_5 port_6_1bias_n_data u71_5_ 0
+Vu71_6 transceivers_transceiver_pair5_1bias_n u71_6_ 0
+Vu71_7 0 u71_7_ 0
+Vu71_8 transceivers_transceiver_pair5_1bias_p u71_8_ 0
+Vu71_9 port_6_1bias_p_data u71_9_ 0
+Vu71_10 port_6_1bias_p_oe_n u71_10_ 0
+Vu71_11 transceivers_transceiver_pair5_2bias_p u71_11_ 0
+Vu71_12 port_6_2bias_p_data u71_12_ 0
+Vu71_13 port_6_2bias_p_oe_n u71_13_ 0
+Vu71_14 v5v_logic u71_14_ 0
+XU71 u71_1_ u71_2_ u71_3_ u71_4_ u71_5_ u71_6_ u71_7_ u71_8_ u71_9_ u71_10_ u71_11_ u71_12_ u71_13_ u71_14_ 74ACT125
+Vu72_1 port_7_2bias_n_oe_n u72_1_ 0
+Vu72_2 port_7_2bias_n_data u72_2_ 0
+Vu72_3 transceivers_transceiver_pair6_2bias_n u72_3_ 0
+Vu72_4 port_7_2bias_p_oe_n u72_4_ 0
+Vu72_5 port_7_2bias_p_data u72_5_ 0
+Vu72_6 transceivers_transceiver_pair6_2bias_p u72_6_ 0
+Vu72_7 0 u72_7_ 0
+Vu72_8 transceivers_transceiver_pair6_1bias_n u72_8_ 0
+Vu72_9 port_7_1bias_n_data u72_9_ 0
+Vu72_10 port_7_1bias_n_oe_n u72_10_ 0
+Vu72_11 transceivers_transceiver_pair6_1bias_p u72_11_ 0
+Vu72_12 port_7_1bias_p_data u72_12_ 0
+Vu72_13 port_7_1bias_p_oe_n u72_13_ 0
+Vu72_14 v5v_logic u72_14_ 0
+XU72 u72_1_ u72_2_ u72_3_ u72_4_ u72_5_ u72_6_ u72_7_ u72_8_ u72_9_ u72_10_ u72_11_ u72_12_ u72_13_ u72_14_ 74ACT125
+Vu73_1 port_8_2bias_n_oe_n u73_1_ 0
+Vu73_2 port_8_2bias_n_data u73_2_ 0
+Vu73_3 transceivers_transceiver_pair7_2bias_n u73_3_ 0
+Vu73_4 port_8_2bias_p_oe_n u73_4_ 0
+Vu73_5 port_8_2bias_p_data u73_5_ 0
+Vu73_6 transceivers_transceiver_pair7_2bias_p u73_6_ 0
+Vu73_7 0 u73_7_ 0
+Vu73_8 transceivers_transceiver_pair7_1bias_n u73_8_ 0
+Vu73_9 port_8_1bias_n_data u73_9_ 0
+Vu73_10 port_8_1bias_n_oe_n u73_10_ 0
+Vu73_11 transceivers_transceiver_pair7_1bias_p u73_11_ 0
+Vu73_12 port_8_1bias_p_data u73_12_ 0
+Vu73_13 port_8_1bias_p_oe_n u73_13_ 0
+Vu73_14 v5v_logic u73_14_ 0
+XU73 u73_1_ u73_2_ u73_3_ u73_4_ u73_5_ u73_6_ u73_7_ u73_8_ u73_9_ u73_10_ u73_11_ u73_12_ u73_13_ u73_14_ 74ACT125
+Vu82_1 0 u82_1_ 0
+Vu82_2 u82_sw u82_2_ 0
+Vu82_3 v24v u82_3_ 0
+Vu82_4 u82_fb u82_4_ 0
+Vu82_5 logic_5v_power_en u82_5_ 0
+Vu82_6 u82_cb u82_6_ 0
+XU82 u82_1_ u82_2_ u82_3_ u82_4_ u82_5_ u82_6_ LMR51420YFDDCR
+Vu83_1 d29_common u83_1_ 0
+Vu83_2 0 u83_2_ 0
+Vu83_3 d28_common u83_3_ 0
+Vu83_4 2_vsense u83_4_ 0
+Vu83_5 v3_3v u83_5_ 0
+Vu83_6 vsense_select u83_6_ 0
+XU83 u83_1_ u83_2_ u83_3_ u83_4_ u83_5_ u83_6_ 74LVC1G3157
+Vu85_1 d31_common u85_1_ 0
+Vu85_2 0 u85_2_ 0
+Vu85_3 d30_common u85_3_ 0
+Vu85_4 4_vsense u85_4_ 0
+Vu85_5 v3_3v u85_5_ 0
+Vu85_6 vsense_select u85_6_ 0
+XU85 u85_1_ u85_2_ u85_3_ u85_4_ u85_5_ u85_6_ 74LVC1G3157
+Vu86_1 d32_common u86_1_ 0
+Vu86_2 0 u86_2_ 0
+Vu86_3 d33_common u86_3_ 0
+Vu86_4 6_vsense u86_4_ 0
+Vu86_5 v3_3v u86_5_ 0
+Vu86_6 vsense_select u86_6_ 0
+XU86 u86_1_ u86_2_ u86_3_ u86_4_ u86_5_ u86_6_ 74LVC1G3157
+Vu87_1 d35_common u87_1_ 0
+Vu87_2 0 u87_2_ 0
+Vu87_3 d34_common u87_3_ 0
+Vu87_4 8_vsense u87_4_ 0
+Vu87_5 v3_3v u87_5_ 0
+Vu87_6 vsense_select u87_6_ 0
+XU87 u87_1_ u87_2_ u87_3_ u87_4_ u87_5_ u87_6_ 74LVC1G3157
+Vu88_1 v3_3v u88_1_ 0
+Vu88_2 0 u88_2_ 0
+Vu88_3 led_ser_3v3 u88_3_ 0
+Vu88_4 led_ser u88_4_ 0
+Vu88_5 v3_3v u88_5_ 0
+Vu88_6 v5v_logic u88_6_ 0
+XU88 u88_1_ u88_2_ u88_3_ u88_4_ u88_5_ u88_6_ SN74LVC1T45DCK
+Vu89_1 v3_3v u89_1_ 0
+Vu89_2 0 u89_2_ 0
+Vu89_3 config_clk u89_3_ 0
+Vu89_4 led_clk u89_4_ 0
+Vu89_5 v3_3v u89_5_ 0
+Vu89_6 v5v_logic u89_6_ 0
+XU89 u89_1_ u89_2_ u89_3_ u89_4_ u89_5_ u89_6_ SN74LVC1T45DCK
+Vu90_1 v3_3v u90_1_ 0
+Vu90_2 0 u90_2_ 0
+Vu90_3 config_update u90_3_ 0
+Vu90_4 led_latch u90_4_ 0
+Vu90_5 v3_3v u90_5_ 0
+Vu90_6 v5v_logic u90_6_ 0
+XU90 u90_1_ u90_2_ u90_3_ u90_4_ u90_5_ u90_6_ SN74LVC1T45DCK
+Vu91_1 v3_3v u91_1_ 0
+Vu91_2 0 u91_2_ 0
+Vu91_3 config_clr_n u91_3_ 0
+Vu91_4 led_clr_n u91_4_ 0
+Vu91_5 v3_3v u91_5_ 0
+Vu91_6 v5v_logic u91_6_ 0
+XU91 u91_1_ u91_2_ u91_3_ u91_4_ u91_5_ u91_6_ SN74LVC1T45DCK
+Vu92_1 v3_3v u92_1_ 0
+Vu92_2 0 u92_2_ 0
+Vu92_3 config_oe_n u92_3_ 0
+Vu92_4 led_oe_n u92_4_ 0
+Vu92_5 v3_3v u92_5_ 0
+Vu92_6 v5v_logic u92_6_ 0
+XU92 u92_1_ u92_2_ u92_3_ u92_4_ u92_5_ u92_6_ SN74LVC1T45DCK
+
+* ---- supplies and settings ----
+Vs_v24v s_v24v 0 24
+Rs_v24v s_v24v v24v 0.01
+Vs_v5v s_v5v 0 5
+Rs_v5v s_v5v v5v 0.01
+Vs_v3_3v s_v3_3v 0 3.3
+Rs_v3_3v s_v3_3v v3_3v 0.01
+Vd_logic_5v_power_en d_logic_5v_power_en 0 3.3
+Rd_logic_5v_power_en d_logic_5v_power_en logic_5v_power_en 25
+Vd_port_5v_power_en d_port_5v_power_en 0 3.3
+Rd_port_5v_power_en d_port_5v_power_en port_5v_power_en 25
+Vd_vl_bank_1_en2 d_vl_bank_1_en2 0 3.3
+Rd_vl_bank_1_en2 d_vl_bank_1_en2 vl_bank_1_en2 25
+Rd_port_1_led_grn d_port_1_led_grn port_1_led_grn 45
+Vd_port_1_led_grn v5v_logic d_port_1_led_grn 0
+Vd_fpga_port_1_pin_1 d_fpga_port_1_pin_1 0 3.3
+Rd_fpga_port_1_pin_1 d_fpga_port_1_pin_1 fpga_port_1_pin_1 25
+Vd_port_1_2bias_p_oe_n d_port_1_2bias_p_oe_n 0 0
+Rd_port_1_2bias_p_oe_n d_port_1_2bias_p_oe_n port_1_2bias_p_oe_n 25
+Vd_port_1_2bias_n_oe_n d_port_1_2bias_n_oe_n 0 0
+Rd_port_1_2bias_n_oe_n d_port_1_2bias_n_oe_n port_1_2bias_n_oe_n 25
+Vd_port_1_2bias_p_data d_port_1_2bias_p_data 0 3.3
+Rd_port_1_2bias_p_data d_port_1_2bias_p_data port_1_2bias_p_data 25
+Vd_port_1_2bias_n_data d_port_1_2bias_n_data 0 0
+Rd_port_1_2bias_n_data d_port_1_2bias_n_data port_1_2bias_n_data 25
+Vd_fpga_port_1_pin_0 d_fpga_port_1_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_1_pin_0 d_fpga_port_1_pin_0 fpga_port_1_pin_0 25
+Vd_enc_1_data d_enc_1_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_1_data d_enc_1_data enc_1_data 25
+Vd_vl_bank_1_en3 d_vl_bank_1_en3 0 3.3
+Rd_vl_bank_1_en3 d_vl_bank_1_en3 vl_bank_1_en3 25
+Rd_port_2_led_grn d_port_2_led_grn port_2_led_grn 45
+Vd_port_2_led_grn v5v_logic d_port_2_led_grn 0
+Vd_fpga_port_2_pin_1 d_fpga_port_2_pin_1 0 3.3
+Rd_fpga_port_2_pin_1 d_fpga_port_2_pin_1 fpga_port_2_pin_1 25
+Vd_port_2_2bias_p_oe_n d_port_2_2bias_p_oe_n 0 0
+Rd_port_2_2bias_p_oe_n d_port_2_2bias_p_oe_n port_2_2bias_p_oe_n 25
+Vd_port_2_2bias_n_oe_n d_port_2_2bias_n_oe_n 0 0
+Rd_port_2_2bias_n_oe_n d_port_2_2bias_n_oe_n port_2_2bias_n_oe_n 25
+Vd_port_2_2bias_p_data d_port_2_2bias_p_data 0 3.3
+Rd_port_2_2bias_p_data d_port_2_2bias_p_data port_2_2bias_p_data 25
+Vd_port_2_2bias_n_data d_port_2_2bias_n_data 0 0
+Rd_port_2_2bias_n_data d_port_2_2bias_n_data port_2_2bias_n_data 25
+Vd_fpga_port_2_pin_0 d_fpga_port_2_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_2_pin_0 d_fpga_port_2_pin_0 fpga_port_2_pin_0 25
+Vd_enc_2_data d_enc_2_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_2_data d_enc_2_data enc_2_data 25
+Vd_vl_bank_1_en4 d_vl_bank_1_en4 0 3.3
+Rd_vl_bank_1_en4 d_vl_bank_1_en4 vl_bank_1_en4 25
+Rd_port_3_led_grn d_port_3_led_grn port_3_led_grn 45
+Vd_port_3_led_grn v5v_logic d_port_3_led_grn 0
+Vd_fpga_port_3_pin_1 d_fpga_port_3_pin_1 0 3.3
+Rd_fpga_port_3_pin_1 d_fpga_port_3_pin_1 fpga_port_3_pin_1 25
+Vd_port_3_2bias_p_oe_n d_port_3_2bias_p_oe_n 0 0
+Rd_port_3_2bias_p_oe_n d_port_3_2bias_p_oe_n port_3_2bias_p_oe_n 25
+Vd_port_3_2bias_n_oe_n d_port_3_2bias_n_oe_n 0 0
+Rd_port_3_2bias_n_oe_n d_port_3_2bias_n_oe_n port_3_2bias_n_oe_n 25
+Vd_port_3_2bias_p_data d_port_3_2bias_p_data 0 3.3
+Rd_port_3_2bias_p_data d_port_3_2bias_p_data port_3_2bias_p_data 25
+Vd_port_3_2bias_n_data d_port_3_2bias_n_data 0 0
+Rd_port_3_2bias_n_data d_port_3_2bias_n_data port_3_2bias_n_data 25
+Vd_fpga_port_3_pin_0 d_fpga_port_3_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_3_pin_0 d_fpga_port_3_pin_0 fpga_port_3_pin_0 25
+Vd_enc_3_data d_enc_3_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_3_data d_enc_3_data enc_3_data 25
+Vd_vl_bank_1_en1 d_vl_bank_1_en1 0 3.3
+Rd_vl_bank_1_en1 d_vl_bank_1_en1 vl_bank_1_en1 25
+Rd_port_4_led_grn d_port_4_led_grn port_4_led_grn 45
+Vd_port_4_led_grn v5v_logic d_port_4_led_grn 0
+Vd_fpga_port_4_pin_1 d_fpga_port_4_pin_1 0 3.3
+Rd_fpga_port_4_pin_1 d_fpga_port_4_pin_1 fpga_port_4_pin_1 25
+Vd_port_4_2bias_p_oe_n d_port_4_2bias_p_oe_n 0 0
+Rd_port_4_2bias_p_oe_n d_port_4_2bias_p_oe_n port_4_2bias_p_oe_n 25
+Vd_port_4_2bias_n_oe_n d_port_4_2bias_n_oe_n 0 0
+Rd_port_4_2bias_n_oe_n d_port_4_2bias_n_oe_n port_4_2bias_n_oe_n 25
+Vd_port_4_2bias_p_data d_port_4_2bias_p_data 0 3.3
+Rd_port_4_2bias_p_data d_port_4_2bias_p_data port_4_2bias_p_data 25
+Vd_port_4_2bias_n_data d_port_4_2bias_n_data 0 0
+Rd_port_4_2bias_n_data d_port_4_2bias_n_data port_4_2bias_n_data 25
+Vd_fpga_port_4_pin_0 d_fpga_port_4_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_4_pin_0 d_fpga_port_4_pin_0 fpga_port_4_pin_0 25
+Vd_enc_4_data d_enc_4_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_4_data d_enc_4_data enc_4_data 25
+Vd_vl_bank_2_en4 d_vl_bank_2_en4 0 3.3
+Rd_vl_bank_2_en4 d_vl_bank_2_en4 vl_bank_2_en4 25
+Rd_port_5_led_grn d_port_5_led_grn port_5_led_grn 45
+Vd_port_5_led_grn v5v_logic d_port_5_led_grn 0
+Vd_fpga_port_5_pin_1 d_fpga_port_5_pin_1 0 3.3
+Rd_fpga_port_5_pin_1 d_fpga_port_5_pin_1 fpga_port_5_pin_1 25
+Vd_port_5_2bias_p_oe_n d_port_5_2bias_p_oe_n 0 0
+Rd_port_5_2bias_p_oe_n d_port_5_2bias_p_oe_n port_5_2bias_p_oe_n 25
+Vd_port_5_2bias_n_oe_n d_port_5_2bias_n_oe_n 0 0
+Rd_port_5_2bias_n_oe_n d_port_5_2bias_n_oe_n port_5_2bias_n_oe_n 25
+Vd_port_5_2bias_p_data d_port_5_2bias_p_data 0 3.3
+Rd_port_5_2bias_p_data d_port_5_2bias_p_data port_5_2bias_p_data 25
+Vd_port_5_2bias_n_data d_port_5_2bias_n_data 0 0
+Rd_port_5_2bias_n_data d_port_5_2bias_n_data port_5_2bias_n_data 25
+Vd_fpga_port_5_pin_0 d_fpga_port_5_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_5_pin_0 d_fpga_port_5_pin_0 fpga_port_5_pin_0 25
+Vd_enc_5_data d_enc_5_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_5_data d_enc_5_data enc_5_data 25
+Vd_vl_bank_2_en3 d_vl_bank_2_en3 0 3.3
+Rd_vl_bank_2_en3 d_vl_bank_2_en3 vl_bank_2_en3 25
+Rd_port_6_led_grn d_port_6_led_grn port_6_led_grn 45
+Vd_port_6_led_grn v5v_logic d_port_6_led_grn 0
+Vd_fpga_port_6_pin_1 d_fpga_port_6_pin_1 0 3.3
+Rd_fpga_port_6_pin_1 d_fpga_port_6_pin_1 fpga_port_6_pin_1 25
+Vd_port_6_2bias_p_oe_n d_port_6_2bias_p_oe_n 0 0
+Rd_port_6_2bias_p_oe_n d_port_6_2bias_p_oe_n port_6_2bias_p_oe_n 25
+Vd_port_6_2bias_n_oe_n d_port_6_2bias_n_oe_n 0 0
+Rd_port_6_2bias_n_oe_n d_port_6_2bias_n_oe_n port_6_2bias_n_oe_n 25
+Vd_port_6_2bias_p_data d_port_6_2bias_p_data 0 3.3
+Rd_port_6_2bias_p_data d_port_6_2bias_p_data port_6_2bias_p_data 25
+Vd_port_6_2bias_n_data d_port_6_2bias_n_data 0 0
+Rd_port_6_2bias_n_data d_port_6_2bias_n_data port_6_2bias_n_data 25
+Vd_fpga_port_6_pin_0 d_fpga_port_6_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_6_pin_0 d_fpga_port_6_pin_0 fpga_port_6_pin_0 25
+Vd_enc_6_data d_enc_6_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_6_data d_enc_6_data enc_6_data 25
+Vd_vl_bank_2_en2 d_vl_bank_2_en2 0 3.3
+Rd_vl_bank_2_en2 d_vl_bank_2_en2 vl_bank_2_en2 25
+Rd_port_7_led_grn d_port_7_led_grn port_7_led_grn 45
+Vd_port_7_led_grn v5v_logic d_port_7_led_grn 0
+Vd_fpga_port_7_pin_1 d_fpga_port_7_pin_1 0 3.3
+Rd_fpga_port_7_pin_1 d_fpga_port_7_pin_1 fpga_port_7_pin_1 25
+Vd_port_7_2bias_p_oe_n d_port_7_2bias_p_oe_n 0 0
+Rd_port_7_2bias_p_oe_n d_port_7_2bias_p_oe_n port_7_2bias_p_oe_n 25
+Vd_port_7_2bias_n_oe_n d_port_7_2bias_n_oe_n 0 0
+Rd_port_7_2bias_n_oe_n d_port_7_2bias_n_oe_n port_7_2bias_n_oe_n 25
+Vd_port_7_2bias_p_data d_port_7_2bias_p_data 0 3.3
+Rd_port_7_2bias_p_data d_port_7_2bias_p_data port_7_2bias_p_data 25
+Vd_port_7_2bias_n_data d_port_7_2bias_n_data 0 0
+Rd_port_7_2bias_n_data d_port_7_2bias_n_data port_7_2bias_n_data 25
+Vd_fpga_port_7_pin_0 d_fpga_port_7_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_7_pin_0 d_fpga_port_7_pin_0 fpga_port_7_pin_0 25
+Vd_enc_7_data d_enc_7_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_7_data d_enc_7_data enc_7_data 25
+Vd_vl_bank_2_en1 d_vl_bank_2_en1 0 3.3
+Rd_vl_bank_2_en1 d_vl_bank_2_en1 vl_bank_2_en1 25
+Rd_port_8_led_grn d_port_8_led_grn port_8_led_grn 45
+Vd_port_8_led_grn v5v_logic d_port_8_led_grn 0
+Vd_fpga_port_8_pin_1 d_fpga_port_8_pin_1 0 3.3
+Rd_fpga_port_8_pin_1 d_fpga_port_8_pin_1 fpga_port_8_pin_1 25
+Vd_port_8_2bias_p_oe_n d_port_8_2bias_p_oe_n 0 0
+Rd_port_8_2bias_p_oe_n d_port_8_2bias_p_oe_n port_8_2bias_p_oe_n 25
+Vd_port_8_2bias_n_oe_n d_port_8_2bias_n_oe_n 0 0
+Rd_port_8_2bias_n_oe_n d_port_8_2bias_n_oe_n port_8_2bias_n_oe_n 25
+Vd_port_8_2bias_p_data d_port_8_2bias_p_data 0 3.3
+Rd_port_8_2bias_p_data d_port_8_2bias_p_data port_8_2bias_p_data 25
+Vd_port_8_2bias_n_data d_port_8_2bias_n_data 0 0
+Rd_port_8_2bias_n_data d_port_8_2bias_n_data port_8_2bias_n_data 25
+Vd_fpga_port_8_pin_0 d_fpga_port_8_pin_0 0 PULSE(0 3.3 25.0n 2n 2n 48.00n 100.000n)
+Rd_fpga_port_8_pin_0 d_fpga_port_8_pin_0 fpga_port_8_pin_0 25
+Vd_enc_8_data d_enc_8_data 0 PWL(0 0 35.00n 0 37.00n 1 235.00n 1 237.00n 0 335.00n 0 337.00n 1 735.00n 1 737.00n 0 835.00n 0 837.00n 1 1035.00n 1 1037.00n 0 1335.00n 0 1337.00n 1 1535.00n 1 1537.00n 0 1635.00n 0 1637.00n 1 1735.00n 1 1737.00n 0 1935.00n 0 1937.00n 1 2035.00n 1 2037.00n 0 2135.00n 0 2137.00n 1 2435.00n 1 2437.00n 0 2535.00n 0 2537.00n 1)
+Rd_enc_8_data d_enc_8_data enc_8_data 25
+
+* ---- what is plugged in ----
+Xp1_0 port_1_p 0 enc_1_v ENC_SUPPLY i=0.115
+Xp1_1 port_1_data_1_p port_1_data_1_n 0 ENC_LISTEN 
+Xp1_2 enc_1_v 0 port_1_data_2_p port_1_data_2_n enc_1_data ENC_TALK 
+Xp2_0 port_2_p 0 enc_2_v ENC_SUPPLY i=0.115
+Xp2_1 port_2_data_1_p port_2_data_1_n 0 ENC_LISTEN 
+Xp2_2 enc_2_v 0 port_2_data_2_p port_2_data_2_n enc_2_data ENC_TALK 
+Xp3_0 port_3_p 0 enc_3_v ENC_SUPPLY i=0.115
+Xp3_1 port_3_data_1_p port_3_data_1_n 0 ENC_LISTEN 
+Xp3_2 enc_3_v 0 port_3_data_2_p port_3_data_2_n enc_3_data ENC_TALK 
+Xp4_0 port_4_p 0 enc_4_v ENC_SUPPLY i=0.115
+Xp4_1 port_4_data_1_p port_4_data_1_n 0 ENC_LISTEN 
+Xp4_2 enc_4_v 0 port_4_data_2_p port_4_data_2_n enc_4_data ENC_TALK 
+Xp5_0 port_5_p 0 enc_5_v ENC_SUPPLY i=0.115
+Xp5_1 port_5_data_1_p port_5_data_1_n 0 ENC_LISTEN 
+Xp5_2 enc_5_v 0 port_5_data_2_p port_5_data_2_n enc_5_data ENC_TALK 
+Xp6_0 port_6_p 0 enc_6_v ENC_SUPPLY i=0.115
+Xp6_1 port_6_data_1_p port_6_data_1_n 0 ENC_LISTEN 
+Xp6_2 enc_6_v 0 port_6_data_2_p port_6_data_2_n enc_6_data ENC_TALK 
+Xp7_0 port_7_p 0 enc_7_v ENC_SUPPLY i=0.115
+Xp7_1 port_7_data_1_p port_7_data_1_n 0 ENC_LISTEN 
+Xp7_2 enc_7_v 0 port_7_data_2_p port_7_data_2_n enc_7_data ENC_TALK 
+Xp8_0 port_8_p 0 enc_8_v ENC_SUPPLY i=0.115
+Xp8_1 port_8_data_1_p port_8_data_1_n 0 ENC_LISTEN 
+Xp8_2 enc_8_v 0 port_8_data_2_p port_8_data_2_n enc_8_data ENC_TALK 
+.nodeset v(v24v)=24 v(v5v)=5 v(v3_3v)=3.3 v(v5v_logic)=5.1 v(v5v_port)=5.4 v(logic_5v_power_en)=3.3 v(port_5v_power_en)=3.3 v(vl_bank_1_en2)=3.3 v(fpga_port_1_pin_1)=3.3 v(port_1_2bias_p_oe_n)=0 v(port_1_2bias_n_oe_n)=0 v(port_1_2bias_p_data)=3.3 v(port_1_2bias_n_data)=0 v(fpga_port_1_pin_0)=0 v(vl_bank_1_en3)=3.3 v(fpga_port_2_pin_1)=3.3 v(port_2_2bias_p_oe_n)=0 v(port_2_2bias_n_oe_n)=0 v(port_2_2bias_p_data)=3.3 v(port_2_2bias_n_data)=0 v(fpga_port_2_pin_0)=0 v(vl_bank_1_en4)=3.3 v(fpga_port_3_pin_1)=3.3 v(port_3_2bias_p_oe_n)=0 v(port_3_2bias_n_oe_n)=0 v(port_3_2bias_p_data)=3.3 v(port_3_2bias_n_data)=0 v(fpga_port_3_pin_0)=0 v(vl_bank_1_en1)=3.3 v(fpga_port_4_pin_1)=3.3 v(port_4_2bias_p_oe_n)=0 v(port_4_2bias_n_oe_n)=0 v(port_4_2bias_p_data)=3.3 v(port_4_2bias_n_data)=0 v(fpga_port_4_pin_0)=0 v(vl_bank_2_en4)=3.3 v(fpga_port_5_pin_1)=3.3 v(port_5_2bias_p_oe_n)=0 v(port_5_2bias_n_oe_n)=0 v(port_5_2bias_p_data)=3.3 v(port_5_2bias_n_data)=0 v(fpga_port_5_pin_0)=0 v(vl_bank_2_en3)=3.3 v(fpga_port_6_pin_1)=3.3 v(port_6_2bias_p_oe_n)=0 v(port_6_2bias_n_oe_n)=0 v(port_6_2bias_p_data)=3.3 v(port_6_2bias_n_data)=0 v(fpga_port_6_pin_0)=0 v(vl_bank_2_en2)=3.3 v(fpga_port_7_pin_1)=3.3 v(port_7_2bias_p_oe_n)=0 v(port_7_2bias_n_oe_n)=0 v(port_7_2bias_p_data)=3.3 v(port_7_2bias_n_data)=0 v(fpga_port_7_pin_0)=0 v(vl_bank_2_en1)=3.3 v(fpga_port_8_pin_1)=3.3 v(port_8_2bias_p_oe_n)=0 v(port_8_2bias_n_oe_n)=0 v(port_8_2bias_p_data)=3.3 v(port_8_2bias_n_data)=0 v(fpga_port_8_pin_0)=0 v(c2_1_)=3.3 v(c3_1_)=3.3 v(c4_1_)=3.3 v(c5_1_)=3.3 v(c6_1_)=3.3 v(c7_1_)=3.3 v(c17_1_)=5.1 v(c19_1_)=5.1 v(c25_1_)=5.1 v(c26_1_)=5.1 v(c30_1_)=3.3 v(c31_1_)=5.1 v(c32_1_)=5.1 v(c33_1_)=3.3 v(c42_1_)=3.3 v(c43_1_)=3.3 v(c60_1_)=3.3 v(c63_1_)=3.3 v(c66_1_)=3.3 v(c68_1_)=3.3 v(c69_1_)=3.3 v(c70_1_)=3.3 v(c71_1_)=3.3 v(c72_1_)=3.3 v(c73_1_)=3.3 v(c74_1_)=3.3 v(c75_1_)=3.3 v(c76_1_)=3.3 v(c77_1_)=3.3 v(c78_1_)=3.3 v(c79_1_)=5.1 v(c80_1_)=5.1 v(c81_1_)=5.1 v(c82_1_)=5.1 v(c83_1_)=5.1 v(c84_1_)=5.1 v(c85_1_)=5.1 v(c86_1_)=5.1 v(c87_1_)=5.1 v(c88_1_)=5.1 v(c96_1_)=3.3 v(c97_1_)=5.1 v(c98_1_)=3.3 v(c99_1_)=3.3 v(c100_1_)=5.1 v(c101_1_)=5.1 v(c102_1_)=5.1 v(c103_1_)=3.3 v(c104_1_)=3.3 v(c105_1_)=3.3 v(c106_1_)=5.1 v(c107_1_)=5.1 v(c108_1_)=3.3 v(c109_1_)=3.3 v(c110_1_)=24 v(c111_1_)=5.1 v(c117_1_)=5.1 v(c118_1_)=5.1 v(c119_1_)=3.3 v(c120_1_)=5.1 v(c121_1_)=5.1 v(c122_1_)=5.1 v(c123_1_)=3.3 v(c124_1_)=3.3 v(c125_1_)=3.3 v(c126_1_)=5.1 v(c127_1_)=5.1 v(c128_1_)=5.1 v(c129_1_)=3.3 v(c130_1_)=3.3 v(c131_1_)=3.3 v(c132_1_)=24 v(c145_1_)=5.1 v(c146_1_)=5.1 v(c147_1_)=5.1 v(c149_1_)=3.3 v(c150_1_)=3.3 v(c157_1_)=3.3 v(c158_1_)=3.3 v(c160_1_)=3.3 v(c161_1_)=3.3 v(c162_1_)=3.3 v(c163_1_)=5.1 v(c164_1_)=5.1 v(c165_1_)=5.1 v(c167_1_)=3.3 v(c168_1_)=3.3 v(c169_1_)=3.3 v(c170_1_)=5.1 v(c171_1_)=5.1 v(c172_1_)=5.1 v(c174_1_)=3.3 v(c175_1_)=3.3 v(c176_1_)=3.3 v(c177_1_)=5.1 v(c178_1_)=5.1 v(c179_1_)=3.3 v(c180_1_)=5.1 v(c181_1_)=3.3 v(c182_1_)=5.1 v(c183_1_)=3.3 v(c184_1_)=5.1 v(c185_1_)=3.3 v(c186_1_)=5.1 v(c187_1_)=3.3 v(c188_1_)=5.1 v(d3_2_)=3.3 v(d4_2_)=3.3 v(d28_2_)=3.3 v(d29_2_)=3.3 v(d30_2_)=3.3 v(d31_2_)=3.3 v(d32_2_)=3.3 v(d33_2_)=3.3 v(d34_2_)=3.3 v(d35_2_)=3.3 v(d50_2_)=3.3 v(d51_2_)=3.3 v(d52_2_)=3.3 v(d53_2_)=3.3 v(d54_2_)=3.3 v(d55_2_)=3.3 v(jp1_1_)=24 v(jp2_1_)=24 v(jp3_1_)=5.4 v(jp4_1_)=5.4 v(r3_1_)=5 v(r5_1_)=24 v(r24_1_)=3.3 v(r25_1_)=3.3 v(r26_1_)=3.3 v(r27_1_)=3.3 v(r28_1_)=3.3 v(r160_1_)=5.4 v(r243_1_)=5.1 v(r355_1_)=0 v(r356_1_)=0 v(r357_1_)=3.3 v(r361_1_)=0 v(r362_1_)=0 v(r363_1_)=3.3 v(r367_1_)=0 v(r368_1_)=0 v(r369_1_)=3.3 v(r373_1_)=0 v(r374_1_)=0 v(r375_1_)=3.3 v(r379_1_)=0 v(r380_1_)=0 v(r381_1_)=3.3 v(r387_1_)=3.3 v(r389_1_)=3.3 v(r390_1_)=3.3 v(r391_1_)=3.3 v(r392_1_)=3.3 v(r393_1_)=3.3 v(r394_1_)=3.3 v(r395_1_)=3.3 v(r396_1_)=3.3 v(r405_1_)=0 v(r406_1_)=0 v(r407_1_)=3.3 v(r411_1_)=0 v(r412_1_)=0 v(r413_1_)=3.3 v(r417_1_)=0 v(r418_1_)=0 v(r419_1_)=3.3 v(r421_1_)=3.3 v(r422_1_)=3.3 v(r423_1_)=3.3 v(u1_1_)=3.3 v(u1_13_)=3.3 v(u1_19_)=3.3 v(u1_32_)=3.3 v(u1_48_)=3.3 v(u1_64_)=3.3 v(u9_1_)=3.3 v(u9_3_)=0 v(u9_5_)=3.3 v(u9_6_)=5.1 v(u10_1_)=3.3 v(u10_6_)=5.1 v(u11_2_)=3.3 v(u11_3_)=3.3 v(u11_8_)=5.1 v(u12_8_)=5.1 v(u13_50_)=3.3 v(u13_100_)=3.3 v(u13_26_)=3.3 v(u13_46_)=3.3 v(u16_1_)=3.3 v(u16_3_)=0 v(u16_5_)=3.3 v(u16_6_)=5.1 v(u17_1_)=3.3 v(u17_6_)=5.1 v(u26_2_)=3.3 v(u26_3_)=3.3 v(u26_8_)=5.1 v(u27_8_)=5.1 v(u28_1_)=3.3 v(u28_3_)=0 v(u28_5_)=3.3 v(u28_6_)=5.1 v(u29_1_)=3.3 v(u29_6_)=5.1 v(u30_2_)=3.3 v(u30_3_)=3.3 v(u30_8_)=5.1 v(u31_8_)=5.1 v(u32_1_)=3.3 v(u32_3_)=0 v(u32_5_)=3.3 v(u32_6_)=5.1 v(u33_1_)=3.3 v(u33_6_)=5.1 v(u34_2_)=3.3 v(u34_3_)=3.3 v(u34_8_)=5.1 v(u35_8_)=5.1 v(u36_1_)=3.3 v(u36_3_)=0 v(u36_5_)=3.3 v(u36_6_)=5.1 v(u37_1_)=3.3 v(u37_6_)=5.1 v(u38_2_)=3.3 v(u38_3_)=3.3 v(u38_8_)=5.1 v(u39_8_)=5.1 v(u40_1_)=3.3 v(u40_3_)=0 v(u40_5_)=3.3 v(u40_6_)=5.1 v(u41_1_)=3.3 v(u41_6_)=5.1 v(u42_2_)=3.3 v(u42_3_)=3.3 v(u42_8_)=5.1 v(u43_8_)=5.1 v(u44_1_)=3.3 v(u44_3_)=0 v(u44_5_)=3.3 v(u44_6_)=5.1 v(u45_1_)=3.3 v(u45_6_)=5.1 v(u46_2_)=3.3 v(u46_3_)=3.3 v(u46_8_)=5.1 v(u47_8_)=5.1 v(u48_1_)=3.3 v(u48_3_)=0 v(u48_5_)=3.3 v(u48_6_)=5.1 v(u49_1_)=3.3 v(u49_6_)=5.1 v(u50_2_)=3.3 v(u50_3_)=3.3 v(u50_8_)=5.1 v(u61_8_)=5.1 v(u65_3_)=24 v(u65_5_)=3.3 v(u66_1_)=0 v(u66_2_)=3.3 v(u66_4_)=0 v(u66_5_)=0 v(u66_14_)=5.1 v(u67_1_)=0 v(u67_2_)=3.3 v(u67_4_)=0 v(u67_5_)=0 v(u67_14_)=5.1 v(u68_9_)=0 v(u68_10_)=0 v(u68_12_)=3.3 v(u68_13_)=0 v(u68_14_)=5.1 v(u69_1_)=0 v(u69_2_)=3.3 v(u69_12_)=0 v(u69_13_)=0 v(u69_14_)=5.1 v(u70_1_)=0 v(u70_2_)=3.3 v(u70_9_)=0 v(u70_10_)=0 v(u70_14_)=5.1 v(u71_1_)=0 v(u71_2_)=0 v(u71_12_)=3.3 v(u71_13_)=0 v(u71_14_)=5.1 v(u72_1_)=0 v(u72_2_)=0 v(u72_4_)=0 v(u72_5_)=3.3 v(u72_14_)=5.1 v(u73_1_)=0 v(u73_2_)=0 v(u73_4_)=0 v(u73_5_)=3.3 v(u73_14_)=5.1 v(u82_3_)=24 v(u82_5_)=3.3 v(u83_5_)=3.3 v(u85_5_)=3.3 v(u86_5_)=3.3 v(u87_5_)=3.3 v(u88_1_)=3.3 v(u88_5_)=3.3 v(u88_6_)=5.1 v(u89_1_)=3.3 v(u89_5_)=3.3 v(u89_6_)=5.1 v(u90_1_)=3.3 v(u90_5_)=3.3 v(u90_6_)=5.1 v(u91_1_)=3.3 v(u91_5_)=3.3 v(u91_6_)=5.1 v(u92_1_)=3.3 v(u92_5_)=3.3 v(u92_6_)=5.1
+
+.options rshunt=1e9 reltol=2e-3 abstol=1e-7 vntol=1e-4 method=gear itl1=2000 itl4=60
+.save v(v3_3v) v(v5v) v(v5v_logic) v(v5v_port) v(v24v) v(vaux_vh_port_bank_1) v(vaux_vh_port_bank_2) v(vaux_vl_port_bank_1) v(vaux_vl_port_bank_2) v(module_rx) v(5v_logic_sense) v(5v_port_sense) v(5v_sense) v(24v_sense) v(boot_sel) v(config_clk) v(config_clr_n) v(config_oe_n) v(config_update) v(fault_n_hv_bank_1) v(fault_n_hv_bank_2) v(fault_n_lv_bank_1) v(fault_n_lv_bank_2) v(hv_bank_1_current_sense) v(hv_bank_2_current_sense) v(initn) v(jtagenb) v(led_b) v(led_g) v(led_r) v(lv_bank_1_current_sense) v(lv_bank_2_current_sense) v(nreset) v(2_vsense) v(4_vsense) v(6_vsense) v(8_vsense) v(rx_passthrough_enable) v(sn) v(tx) v(tx_loop) v(tx_passthrough_enable) v(vcxo_trim) v(fpga_port_1_pin_0) v(fpga_port_1_pin_1) v(fpga_port_1_pin_2) v(fpga_port_1_pin_3) v(fpga_port_2_pin_0) v(fpga_port_2_pin_1) v(fpga_port_2_pin_2) v(fpga_port_2_pin_3) v(fpga_port_3_pin_0) v(fpga_port_3_pin_1) v(fpga_port_3_pin_2) v(fpga_port_3_pin_3) v(fpga_port_4_pin_0) v(fpga_port_4_pin_1) v(fpga_port_4_pin_2) v(fpga_port_4_pin_3) v(fpga_port_5_pin_0) v(fpga_port_5_pin_1) v(fpga_port_5_pin_2) v(fpga_port_5_pin_3) v(fpga_port_6_pin_0) v(fpga_port_6_pin_1) v(fpga_port_6_pin_2) v(fpga_port_6_pin_3) v(fpga_port_7_pin_0) v(fpga_port_7_pin_1) v(fpga_port_7_pin_2) v(fpga_port_7_pin_3) v(fpga_port_8_pin_0) v(fpga_port_8_pin_1) v(fpga_port_8_pin_2) v(fpga_port_8_pin_3) v(led_clk) v(led_clr_n) v(led_latch) v(led_oe_n) v(led_ser) v(led_ser_3v3) v(port_1_p) v(port_1_data_1_p) v(port_1_data_1_n) v(port_1_data_2_p) v(port_1_data_2_n) v(port_2_p) v(port_2_data_1_p) v(port_2_data_1_n) v(port_2_data_2_p) v(port_2_data_2_n) v(port_3_p) v(port_3_data_1_p) v(port_3_data_1_n) v(port_3_data_2_p) v(port_3_data_2_n) v(port_4_p) v(port_4_data_1_p) v(port_4_data_1_n) v(port_4_data_2_p) v(port_4_data_2_n) v(port_5_p) v(port_5_data_1_p) v(port_5_data_1_n) v(port_5_data_2_p) v(port_5_data_2_n) v(port_6_p) v(port_6_data_1_p) v(port_6_data_1_n) v(port_6_data_2_p) v(port_6_data_2_n) v(port_7_p) v(port_7_data_1_p) v(port_7_data_1_n) v(port_7_data_2_p) v(port_7_data_2_n) v(port_8_p) v(port_8_data_1_p) v(port_8_data_1_n) v(port_8_data_2_p) v(port_8_data_2_n) v(transceivers_port_power_current_limit_mux_cl_1) v(transceivers_port_power_current_limit_mux_cl_2) v(transceivers_port_power_current_limit_mux1_cl_1) v(transceivers_port_power_current_limit_mux1_cl_2) v(transceivers_transceiver_pair_1bias_p) v(transceivers_transceiver_pair_1bias_n) v(transceivers_transceiver_pair_2bias_p) v(transceivers_transceiver_pair_2bias_n) v(transceivers_transceiver_pair1_1bias_p) v(transceivers_transceiver_pair1_1bias_n) v(transceivers_transceiver_pair1_2bias_p) v(transceivers_transceiver_pair1_2bias_n) v(transceivers_transceiver_pair2_1bias_p) v(transceivers_transceiver_pair2_1bias_n) v(transceivers_transceiver_pair2_2bias_p) v(transceivers_transceiver_pair2_2bias_n) v(transceivers_transceiver_pair3_1bias_p) v(transceivers_transceiver_pair3_1bias_n) v(transceivers_transceiver_pair3_2bias_p) v(transceivers_transceiver_pair3_2bias_n) v(transceivers_transceiver_pair4_1bias_p) v(transceivers_transceiver_pair4_1bias_n) v(transceivers_transceiver_pair4_2bias_p) v(transceivers_transceiver_pair4_2bias_n) v(transceivers_transceiver_pair5_1bias_p) v(transceivers_transceiver_pair5_1bias_n) v(transceivers_transceiver_pair5_2bias_p) v(transceivers_transceiver_pair5_2bias_n) v(transceivers_transceiver_pair6_1bias_p) v(transceivers_transceiver_pair6_1bias_n) v(transceivers_transceiver_pair6_2bias_p) v(transceivers_transceiver_pair6_2bias_n) v(transceivers_transceiver_pair7_1bias_p) v(transceivers_transceiver_pair7_1bias_n) v(transceivers_transceiver_pair7_2bias_p) v(transceivers_transceiver_pair7_2bias_n) v(logic_5v_power_en) v(d1_bk) v(d1_gk) v(d1_rk) v(d8_a) v(d9_a) v(d10_a) v(d11_a) v(d12_k) v(d13_a) v(d14_k) v(d15_a) v(d16_a) v(d17_a) v(d18_a) v(d19_a) v(d20_k) v(d21_k) v(d22_a) v(d23_a) v(d24_a) v(d25_a) v(d26_a) v(d27_a) v(d28_common) v(d29_common) v(d30_common) v(d31_common) v(d32_common) v(d33_common) v(d34_common) v(d35_common) v(j3_pad17) v(j3_pad19) v(j3_pad21) v(j3_pad23) v(j3_pad41) v(j3_pad43) v(j3_pad45) v(j3_pad47) v(j3_pad65) v(j3_pad67) v(j3_pad69) v(j3_pad71) v(j3_pad89) v(j3_pad91) v(j3_pad93) v(j3_pad95) v(u1_vcap1) v(u10_b) v(u11_a) v(u11_b) v(u11_di) v(u12_a) v(u12_b) v(u15_en1) v(u15_en2) v(u15_en3) v(u15_en4) v(u16_b) v(u17_b) v(u19_en1) v(u19_en2) v(u19_en3) v(u19_en4) v(u22_en1) v(u22_en2) v(u22_en3) v(u22_en4) v(u23_en1) v(u23_en2) v(u23_en3) v(u23_en4) v(u26_a) v(u26_b) v(u27_a) v(u27_b) v(u28_b) v(u29_b) v(u30_a) v(u30_b) v(u31_a) v(u31_b) v(u32_b) v(u33_b) v(u34_a) v(u34_b) v(u35_a) v(u35_b) v(u36_b) v(u37_b) v(u38_a) v(u38_b) v(u39_a) v(u39_b) v(u40_b) v(u41_b) v(u42_a) v(u42_b) v(u43_a) v(u43_b) v(u44_b) v(u45_b) v(u46_a) v(u46_b) v(u47_a) v(u47_b) v(u48_b) v(u49_b) v(u50_a) v(u50_b) v(u61_a) v(u61_b) v(u65_cb) v(u65_fb) v(u65_sw) v(u82_cb) v(u82_fb) v(u82_sw) v(x1_vcon) v(port_1_1bias_p_data) v(port_1_1bias_p_oe_n) v(port_1_1bias_n_data) v(port_1_1bias_n_oe_n) v(port_1_2bias_p_data) v(port_1_2bias_p_oe_n) v(port_1_2bias_n_data) v(port_1_2bias_n_oe_n) v(port_2_1bias_p_data) v(port_2_1bias_p_oe_n) v(port_2_1bias_n_data) v(port_2_1bias_n_oe_n) v(port_2_2bias_p_data) v(port_2_2bias_p_oe_n) v(port_2_2bias_n_data) v(port_2_2bias_n_oe_n) v(port_3_1bias_p_data) v(port_3_1bias_p_oe_n) v(port_3_1bias_n_data) v(port_3_1bias_n_oe_n) v(port_3_2bias_p_data) v(port_3_2bias_p_oe_n) v(port_3_2bias_n_data) v(port_3_2bias_n_oe_n) v(port_4_1bias_p_data) v(port_4_1bias_p_oe_n) v(port_4_1bias_n_data) v(port_4_1bias_n_oe_n) v(port_4_2bias_p_data) v(port_4_2bias_p_oe_n) v(port_4_2bias_n_data) v(port_4_2bias_n_oe_n) v(port_5v_power_en) v(port_5_1bias_p_data) v(port_5_1bias_p_oe_n) v(port_5_1bias_n_data) v(port_5_1bias_n_oe_n) v(port_5_2bias_p_data) v(port_5_2bias_p_oe_n) v(port_5_2bias_n_data) v(port_5_2bias_n_oe_n) v(port_6_1bias_p_data) v(port_6_1bias_p_oe_n) v(port_6_1bias_n_data) v(port_6_1bias_n_oe_n) v(port_6_2bias_p_data) v(port_6_2bias_p_oe_n) v(port_6_2bias_n_data) v(port_6_2bias_n_oe_n) v(port_7_1bias_p_data) v(port_7_1bias_p_oe_n) v(port_7_1bias_n_data) v(port_7_1bias_n_oe_n) v(port_7_2bias_p_data) v(port_7_2bias_p_oe_n) v(port_7_2bias_n_data) v(port_7_2bias_n_oe_n) v(port_8_1bias_p_data) v(port_8_1bias_p_oe_n) v(port_8_1bias_n_data) v(port_8_1bias_n_oe_n) v(port_8_2bias_p_data) v(port_8_2bias_p_oe_n) v(port_8_2bias_n_data) v(port_8_2bias_n_oe_n) v(vh_bank_1_cl_0_5a) v(vh_bank_1_cl_0_25a) v(vh_bank_1_cl_1a) v(vh_bank_1_cl_2a) v(vh_bank_1_en1) v(vh_bank_1_en2) v(vh_bank_1_en3) v(vh_bank_1_en4) v(vh_bank_2_cl_0_5a) v(vh_bank_2_cl_0_25a) v(vh_bank_2_cl_1a) v(vh_bank_2_cl_2a) v(vh_bank_2_en1) v(vh_bank_2_en2) v(vh_bank_2_en3) v(vh_bank_2_en4) v(vl_bank_1_cl_0_5a) v(vl_bank_1_cl_0_25a) v(vl_bank_1_cl_1a) v(vl_bank_1_cl_2a) v(vl_bank_1_en1) v(vl_bank_1_en2) v(vl_bank_1_en3) v(vl_bank_1_en4) v(vl_bank_2_cl_0_5a) v(vl_bank_2_cl_0_25a) v(vl_bank_2_cl_1a) v(vl_bank_2_cl_2a) v(vl_bank_2_en1) v(vl_bank_2_en2) v(vl_bank_2_en3) v(vl_bank_2_en4) v(vsense_select) i(vc1_1) i(vc2_1) i(vc3_1) i(vc4_1) i(vc5_1) i(vc6_1) i(vc7_1) i(vc8_1) i(vc9_1) i(vc10_1) i(vc11_1) i(vc12_1) i(vc13_1) i(vc14_1) i(vc15_1) i(vc16_1) i(vc17_1) i(vc18_1) i(vc19_1) i(vc20_1) i(vc21_1) i(vc22_1) i(vc23_1) i(vc24_1) i(vc25_1) i(vc26_1) i(vc27_1) i(vc28_1) i(vc29_1) i(vc30_1) i(vc31_1) i(vc32_1) i(vc33_1) i(vc34_1) i(vc35_1) i(vc36_1) i(vc37_1) i(vc38_1) i(vc39_1) i(vc40_1) i(vc41_1) i(vc42_1) i(vc43_1) i(vc44_1) i(vc45_1) i(vc46_1) i(vc47_1) i(vc48_1) i(vc49_1) i(vc50_1) i(vc51_1) i(vc52_1) i(vc53_1) i(vc54_1) i(vc55_1) i(vc56_1) i(vc57_1) i(vc58_1) i(vc59_1) i(vc60_1) i(vc61_1) i(vc62_1) i(vc63_1) i(vc64_1) i(vc65_1) i(vc66_1) i(vc67_1) i(vc68_1) i(vc69_1) i(vc70_1) i(vc71_1) i(vc72_1) i(vc73_1) i(vc74_1) i(vc75_1) i(vc76_1) i(vc77_1) i(vc78_1) i(vc79_1) i(vc80_1) i(vc81_1) i(vc82_1) i(vc83_1) i(vc84_1) i(vc85_1) i(vc86_1) i(vc87_1) i(vc88_1) i(vc96_1) i(vc97_1) i(vc98_1) i(vc99_1) i(vc100_1) i(vc101_1) i(vc102_1) i(vc103_1) i(vc104_1) i(vc105_1) i(vc106_1) i(vc107_1) i(vc108_1) i(vc109_1) i(vc110_1) i(vc111_1) i(vc112_1) i(vc113_1) i(vc115_1) i(vc116_1) i(vc117_1) i(vc118_1) i(vc119_1) i(vc120_1) i(vc121_1) i(vc122_1) i(vc123_1) i(vc124_1) i(vc125_1) i(vc126_1) i(vc127_1) i(vc128_1) i(vc129_1) i(vc130_1) i(vc131_1) i(vc132_1) i(vc133_1) i(vc134_1) i(vc136_1) i(vc137_1) i(vc138_1) i(vc139_1) i(vc140_1) i(vc141_1) i(vc142_1) i(vc143_1) i(vc144_1) i(vc145_1) i(vc146_1) i(vc147_1) i(vc148_1) i(vc149_1) i(vc150_1) i(vc151_1) i(vc152_1) i(vc153_1) i(vc154_1) i(vc155_1) i(vc156_1) i(vc157_1) i(vc158_1) i(vc159_1) i(vc160_1) i(vc161_1) i(vc162_1) i(vc163_1) i(vc164_1) i(vc165_1) i(vc166_1) i(vc167_1) i(vc168_1) i(vc169_1) i(vc170_1) i(vc171_1) i(vc172_1) i(vc173_1) i(vc174_1) i(vc175_1) i(vc176_1) i(vc177_1) i(vc178_1) i(vc179_1) i(vc180_1) i(vc181_1) i(vc182_1) i(vc183_1) i(vc184_1) i(vc185_1) i(vc186_1) i(vc187_1) i(vc188_1) i(vd3_1) i(vd3_2) i(vd3_3) i(vd4_1) i(vd4_2) i(vd4_3) i(vd6_1) i(vd6_2) i(vd6_3) i(vd7_1) i(vd7_2) i(vd7_3) i(vd8_1) i(vd8_2) i(vd9_1) i(vd9_2) i(vd10_1) i(vd10_2) i(vd11_1) i(vd11_2) i(vd12_1) i(vd12_2) i(vd13_1) i(vd13_2) i(vd14_1) i(vd14_2) i(vd15_1) i(vd15_2) i(vd16_1) i(vd16_2) i(vd17_1) i(vd17_2) i(vd18_1) i(vd18_2) i(vd19_1) i(vd19_2) i(vd20_1) i(vd20_2) i(vd21_1) i(vd21_2) i(vd22_1) i(vd22_2) i(vd23_1) i(vd23_2) i(vd24_1) i(vd24_2) i(vd25_1) i(vd25_2) i(vd26_1) i(vd26_2) i(vd27_1) i(vd27_2) i(vd28_1) i(vd28_2) i(vd28_3) i(vd29_1) i(vd29_2) i(vd29_3) i(vd30_1) i(vd30_2) i(vd30_3) i(vd31_1) i(vd31_2) i(vd31_3) i(vd32_1) i(vd32_2) i(vd32_3) i(vd33_1) i(vd33_2) i(vd33_3) i(vd34_1) i(vd34_2) i(vd34_3) i(vd35_1) i(vd35_2) i(vd35_3) i(vd36_1) i(vd36_2) i(vd36_3) i(vd37_1) i(vd37_2) i(vd37_3) i(vd38_1) i(vd38_2) i(vd38_3) i(vd39_1) i(vd39_2) i(vd39_3) i(vd40_1) i(vd40_2) i(vd40_3) i(vd41_1) i(vd41_2) i(vd41_3) i(vd42_1) i(vd42_2) i(vd42_3) i(vd43_1) i(vd43_2) i(vd43_3) i(vd44_1) i(vd44_2) i(vd44_3) i(vd45_1) i(vd45_2) i(vd45_3) i(vd46_1) i(vd46_2) i(vd46_3) i(vd47_1) i(vd47_2) i(vd47_3) i(vd48_1) i(vd48_2) i(vd48_3) i(vd49_1) i(vd49_2) i(vd49_3) i(vd50_1) i(vd50_2) i(vd50_3) i(vd51_1) i(vd51_2) i(vd51_3) i(vd52_1) i(vd52_2) i(vd52_3) i(vd53_1) i(vd53_2) i(vd53_3) i(vd54_1) i(vd54_2) i(vd54_3) i(vd55_1) i(vd55_2) i(vd55_3) i(vjp1_1) i(vjp1_2) i(vjp1_3) i(vjp2_1) i(vjp2_2) i(vjp2_3) i(vjp3_1) i(vjp3_2) i(vjp3_3) i(vjp4_1) i(vjp4_2) i(vjp4_3) i(vl1_1) i(vl5_1) i(vr1_1) i(vr2_1) i(vr3_1) i(vr4_1) i(vr5_1) i(vr6_1) i(vr7_1) i(vr8_1) i(vr9_1) i(vr14_1) i(vr15_1) i(vr16_1) i(vr17_1) i(vr18_1) i(vr19_1) i(vr20_1) i(vr21_1) i(vr22_1) i(vr23_1) i(vr24_1) i(vr25_1) i(vr26_1) i(vr27_1) i(vr28_1) i(vr29_1) i(vr30_1) i(vr31_1) i(vr32_1) i(vr33_1) i(vr34_1) i(vr35_1) i(vr36_1) i(vr37_1) i(vr38_1) i(vr39_1) i(vr40_1) i(vr41_1) i(vr42_1) i(vr43_1) i(vr44_1) i(vr45_1) i(vr46_1) i(vr47_1) i(vr48_1) i(vr49_1) i(vr50_1) i(vr51_1) i(vr52_1) i(vr53_1) i(vr54_1) i(vr55_1) i(vr56_1) i(vr57_1) i(vr58_1) i(vr59_1) i(vr60_1) i(vr61_1) i(vr62_1) i(vr63_1) i(vr64_1) i(vr65_1) i(vr66_1) i(vr67_1) i(vr68_1) i(vr69_1) i(vr70_1) i(vr71_1) i(vr72_1) i(vr73_1) i(vr74_1) i(vr75_1) i(vr76_1) i(vr77_1) i(vr78_1) i(vr79_1) i(vr80_1) i(vr81_1) i(vr82_1) i(vr83_1) i(vr84_1) i(vr85_1) i(vr86_1) i(vr87_1) i(vr88_1) i(vr89_1) i(vr90_1) i(vr91_1) i(vr92_1) i(vr93_1) i(vr94_1) i(vr95_1) i(vr96_1) i(vr97_1) i(vr98_1) i(vr99_1) i(vr100_1) i(vr101_1) i(vr102_1) i(vr103_1) i(vr104_1) i(vr105_1) i(vr106_1) i(vr107_1) i(vr108_1) i(vr109_1) i(vr110_1) i(vr111_1) i(vr112_1) i(vr113_1) i(vr114_1) i(vr115_1) i(vr116_1) i(vr117_1) i(vr118_1) i(vr119_1) i(vr120_1) i(vr121_1) i(vr122_1) i(vr123_1) i(vr124_1) i(vr125_1) i(vr126_1) i(vr127_1) i(vr128_1) i(vr129_1) i(vr130_1) i(vr131_1) i(vr132_1) i(vr133_1) i(vr160_1) i(vr161_1) i(vr162_1) i(vr163_1) i(vr243_1) i(vr244_1) i(vr245_1) i(vr246_1) i(vr247_1) i(vr248_1) i(vr249_1) i(vr250_1) i(vr251_1) i(vr252_1) i(vr253_1) i(vr254_1) i(vr255_1) i(vr256_1) i(vr257_1) i(vr262_1) i(vr264_1) i(vr266_1) i(vr268_1) i(vr270_1) i(vr271_1) i(vr272_1) i(vr275_1) i(vr276_1) i(vr279_1) i(vr280_1) i(vr283_1) i(vr284_1) i(vr287_1) i(vr288_1) i(vr353_1) i(vr354_1) i(vr355_1) i(vr356_1) i(vr357_1) i(vr358_1) i(vr359_1) i(vr360_1) i(vr361_1) i(vr362_1) i(vr363_1) i(vr364_1) i(vr365_1) i(vr366_1) i(vr367_1) i(vr368_1) i(vr369_1) i(vr370_1) i(vr371_1) i(vr372_1) i(vr373_1) i(vr374_1) i(vr375_1) i(vr376_1) i(vr377_1) i(vr378_1) i(vr379_1) i(vr380_1) i(vr381_1) i(vr382_1) i(vr383_1) i(vr384_1) i(vr385_1) i(vr386_1) i(vr387_1) i(vr388_1) i(vr389_1) i(vr390_1) i(vr391_1) i(vr392_1) i(vr393_1) i(vr394_1) i(vr395_1) i(vr396_1) i(vr397_1) i(vr398_1) i(vr399_1) i(vr400_1) i(vr401_1) i(vr402_1) i(vr403_1) i(vr404_1) i(vr405_1) i(vr406_1) i(vr407_1) i(vr408_1) i(vr409_1) i(vr410_1) i(vr411_1) i(vr412_1) i(vr413_1) i(vr414_1) i(vr415_1) i(vr416_1) i(vr417_1) i(vr418_1) i(vr419_1) i(vr420_1) i(vr421_1) i(vr422_1) i(vr423_1) i(vu1_1) i(vu1_13) i(vu1_19) i(vu1_32) i(vu1_48) i(vu1_64) i(vu1_12) i(vu1_18) i(vu1_31) i(vu1_47) i(vu1_63) i(vu9_1) i(vu9_2) i(vu9_3) i(vu9_4) i(vu9_5) i(vu9_6) i(vu10_1) i(vu10_2) i(vu10_3) i(vu10_4) i(vu10_5) i(vu10_6) i(vu11_1) i(vu11_2) i(vu11_3) i(vu11_4) i(vu11_5) i(vu11_6) i(vu11_7) i(vu11_8) i(vu12_1) i(vu12_2) i(vu12_3) i(vu12_4) i(vu12_5) i(vu12_6) i(vu12_7) i(vu12_8) i(vu13_50) i(vu13_100) i(vu13_26) i(vu13_46) i(vu13_6) i(vu13_33) i(vu13_44) i(vu13_92) i(vu15_1) i(vu15_2) i(vu15_27) i(vu15_28) i(vu15_9) i(vu15_12) i(vu15_14) i(vu15_17) i(vu15_22) i(vu15_24) i(vu16_1) i(vu16_2) i(vu16_3) i(vu16_4) i(vu16_5) i(vu16_6) i(vu17_1) i(vu17_2) i(vu17_3) i(vu17_4) i(vu17_5) i(vu17_6) i(vu19_1) i(vu19_2) i(vu19_27) i(vu19_28) i(vu19_9) i(vu19_12) i(vu19_14) i(vu19_17) i(vu19_22) i(vu19_24) i(vu22_1) i(vu22_2) i(vu22_27) i(vu22_28) i(vu22_9) i(vu22_12) i(vu22_14) i(vu22_17) i(vu22_22) i(vu22_24) i(vu23_1) i(vu23_2) i(vu23_27) i(vu23_28) i(vu23_9) i(vu23_12) i(vu23_14) i(vu23_17) i(vu23_22) i(vu23_24) i(vu26_1) i(vu26_2) i(vu26_3) i(vu26_4) i(vu26_5) i(vu26_6) i(vu26_7) i(vu26_8) i(vu27_1) i(vu27_2) i(vu27_3) i(vu27_4) i(vu27_5) i(vu27_6) i(vu27_7) i(vu27_8) i(vu28_1) i(vu28_2) i(vu28_3) i(vu28_4) i(vu28_5) i(vu28_6) i(vu29_1) i(vu29_2) i(vu29_3) i(vu29_4) i(vu29_5) i(vu29_6) i(vu30_1) i(vu30_2) i(vu30_3) i(vu30_4) i(vu30_5) i(vu30_6) i(vu30_7) i(vu30_8) i(vu31_1) i(vu31_2) i(vu31_3) i(vu31_4) i(vu31_5) i(vu31_6) i(vu31_7) i(vu31_8) i(vu32_1) i(vu32_2) i(vu32_3) i(vu32_4) i(vu32_5) i(vu32_6) i(vu33_1) i(vu33_2) i(vu33_3) i(vu33_4) i(vu33_5) i(vu33_6) i(vu34_1) i(vu34_2) i(vu34_3) i(vu34_4) i(vu34_5) i(vu34_6) i(vu34_7) i(vu34_8) i(vu35_1) i(vu35_2) i(vu35_3) i(vu35_4) i(vu35_5) i(vu35_6) i(vu35_7) i(vu35_8) i(vu36_1) i(vu36_2) i(vu36_3) i(vu36_4) i(vu36_5) i(vu36_6) i(vu37_1) i(vu37_2) i(vu37_3) i(vu37_4) i(vu37_5) i(vu37_6) i(vu38_1) i(vu38_2) i(vu38_3) i(vu38_4) i(vu38_5) i(vu38_6) i(vu38_7) i(vu38_8) i(vu39_1) i(vu39_2) i(vu39_3) i(vu39_4) i(vu39_5) i(vu39_6) i(vu39_7) i(vu39_8) i(vu40_1) i(vu40_2) i(vu40_3) i(vu40_4) i(vu40_5) i(vu40_6) i(vu41_1) i(vu41_2) i(vu41_3) i(vu41_4) i(vu41_5) i(vu41_6) i(vu42_1) i(vu42_2) i(vu42_3) i(vu42_4) i(vu42_5) i(vu42_6) i(vu42_7) i(vu42_8) i(vu43_1) i(vu43_2) i(vu43_3) i(vu43_4) i(vu43_5) i(vu43_6) i(vu43_7) i(vu43_8) i(vu44_1) i(vu44_2) i(vu44_3) i(vu44_4) i(vu44_5) i(vu44_6) i(vu45_1) i(vu45_2) i(vu45_3) i(vu45_4) i(vu45_5) i(vu45_6) i(vu46_1) i(vu46_2) i(vu46_3) i(vu46_4) i(vu46_5) i(vu46_6) i(vu46_7) i(vu46_8) i(vu47_1) i(vu47_2) i(vu47_3) i(vu47_4) i(vu47_5) i(vu47_6) i(vu47_7) i(vu47_8) i(vu48_1) i(vu48_2) i(vu48_3) i(vu48_4) i(vu48_5) i(vu48_6) i(vu49_1) i(vu49_2) i(vu49_3) i(vu49_4) i(vu49_5) i(vu49_6) i(vu50_1) i(vu50_2) i(vu50_3) i(vu50_4) i(vu50_5) i(vu50_6) i(vu50_7) i(vu50_8) i(vu61_1) i(vu61_2) i(vu61_3) i(vu61_4) i(vu61_5) i(vu61_6) i(vu61_7) i(vu61_8) i(vu65_1) i(vu65_2) i(vu65_3) i(vu65_4) i(vu65_5) i(vu65_6) i(vu66_1) i(vu66_2) i(vu66_3) i(vu66_4) i(vu66_5) i(vu66_6) i(vu66_7) i(vu66_8) i(vu66_9) i(vu66_10) i(vu66_11) i(vu66_12) i(vu66_13) i(vu66_14) i(vu67_1) i(vu67_2) i(vu67_3) i(vu67_4) i(vu67_5) i(vu67_6) i(vu67_7) i(vu67_8) i(vu67_9) i(vu67_10) i(vu67_11) i(vu67_12) i(vu67_13) i(vu67_14) i(vu68_1) i(vu68_2) i(vu68_3) i(vu68_4) i(vu68_5) i(vu68_6) i(vu68_7) i(vu68_8) i(vu68_9) i(vu68_10) i(vu68_11) i(vu68_12) i(vu68_13) i(vu68_14) i(vu69_1) i(vu69_2) i(vu69_3) i(vu69_4) i(vu69_5) i(vu69_6) i(vu69_7) i(vu69_8) i(vu69_9) i(vu69_10) i(vu69_11) i(vu69_12) i(vu69_13) i(vu69_14) i(vu70_1) i(vu70_2) i(vu70_3) i(vu70_4) i(vu70_5) i(vu70_6) i(vu70_7) i(vu70_8) i(vu70_9) i(vu70_10) i(vu70_11) i(vu70_12) i(vu70_13) i(vu70_14) i(vu71_1) i(vu71_2) i(vu71_3) i(vu71_4) i(vu71_5) i(vu71_6) i(vu71_7) i(vu71_8) i(vu71_9) i(vu71_10) i(vu71_11) i(vu71_12) i(vu71_13) i(vu71_14) i(vu72_1) i(vu72_2) i(vu72_3) i(vu72_4) i(vu72_5) i(vu72_6) i(vu72_7) i(vu72_8) i(vu72_9) i(vu72_10) i(vu72_11) i(vu72_12) i(vu72_13) i(vu72_14) i(vu73_1) i(vu73_2) i(vu73_3) i(vu73_4) i(vu73_5) i(vu73_6) i(vu73_7) i(vu73_8) i(vu73_9) i(vu73_10) i(vu73_11) i(vu73_12) i(vu73_13) i(vu73_14) i(vu82_1) i(vu82_2) i(vu82_3) i(vu82_4) i(vu82_5) i(vu82_6) i(vu83_1) i(vu83_2) i(vu83_3) i(vu83_4) i(vu83_5) i(vu83_6) i(vu85_1) i(vu85_2) i(vu85_3) i(vu85_4) i(vu85_5) i(vu85_6) i(vu86_1) i(vu86_2) i(vu86_3) i(vu86_4) i(vu86_5) i(vu86_6) i(vu87_1) i(vu87_2) i(vu87_3) i(vu87_4) i(vu87_5) i(vu87_6) i(vu88_1) i(vu88_2) i(vu88_3) i(vu88_4) i(vu88_5) i(vu88_6) i(vu89_1) i(vu89_2) i(vu89_3) i(vu89_4) i(vu89_5) i(vu89_6) i(vu90_1) i(vu90_2) i(vu90_3) i(vu90_4) i(vu90_5) i(vu90_6) i(vu91_1) i(vu91_2) i(vu91_3) i(vu91_4) i(vu91_5) i(vu91_6) i(vu92_1) i(vu92_2) i(vu92_3) i(vu92_4) i(vu92_5) i(vu92_6) i(vd_logic_5v_power_en) i(vd_port_5v_power_en) i(vd_vl_bank_1_en2) i(vd_port_1_led_grn) i(vd_fpga_port_1_pin_1) i(vd_port_1_2bias_p_oe_n) i(vd_port_1_2bias_n_oe_n) i(vd_port_1_2bias_p_data) i(vd_port_1_2bias_n_data) i(vd_fpga_port_1_pin_0) i(vd_vl_bank_1_en3) i(vd_port_2_led_grn) i(vd_fpga_port_2_pin_1) i(vd_port_2_2bias_p_oe_n) i(vd_port_2_2bias_n_oe_n) i(vd_port_2_2bias_p_data) i(vd_port_2_2bias_n_data) i(vd_fpga_port_2_pin_0) i(vd_vl_bank_1_en4) i(vd_port_3_led_grn) i(vd_fpga_port_3_pin_1) i(vd_port_3_2bias_p_oe_n) i(vd_port_3_2bias_n_oe_n) i(vd_port_3_2bias_p_data) i(vd_port_3_2bias_n_data) i(vd_fpga_port_3_pin_0) i(vd_vl_bank_1_en1) i(vd_port_4_led_grn) i(vd_fpga_port_4_pin_1) i(vd_port_4_2bias_p_oe_n) i(vd_port_4_2bias_n_oe_n) i(vd_port_4_2bias_p_data) i(vd_port_4_2bias_n_data) i(vd_fpga_port_4_pin_0) i(vd_vl_bank_2_en4) i(vd_port_5_led_grn) i(vd_fpga_port_5_pin_1) i(vd_port_5_2bias_p_oe_n) i(vd_port_5_2bias_n_oe_n) i(vd_port_5_2bias_p_data) i(vd_port_5_2bias_n_data) i(vd_fpga_port_5_pin_0) i(vd_vl_bank_2_en3) i(vd_port_6_led_grn) i(vd_fpga_port_6_pin_1) i(vd_port_6_2bias_p_oe_n) i(vd_port_6_2bias_n_oe_n) i(vd_port_6_2bias_p_data) i(vd_port_6_2bias_n_data) i(vd_fpga_port_6_pin_0) i(vd_vl_bank_2_en2) i(vd_port_7_led_grn) i(vd_fpga_port_7_pin_1) i(vd_port_7_2bias_p_oe_n) i(vd_port_7_2bias_n_oe_n) i(vd_port_7_2bias_p_data) i(vd_port_7_2bias_n_data) i(vd_fpga_port_7_pin_0) i(vd_vl_bank_2_en1) i(vd_port_8_led_grn) i(vd_fpga_port_8_pin_1) i(vd_port_8_2bias_p_oe_n) i(vd_port_8_2bias_n_oe_n) i(vd_port_8_2bias_p_data) i(vd_port_8_2bias_n_data) i(vd_fpga_port_8_pin_0) i(vs_v24v) i(vs_v5v) i(vs_v3_3v)
+.tran 5n 2818n 1000n 4n
+.end

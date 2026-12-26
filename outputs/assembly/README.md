@@ -1,14 +1,14 @@
 # Assembly files
 
-Generated 2026-12-22 from `../kicad/Serial Module.kicad_pcb`. DRC: 0 errors, 0 unconnected items, 0 schematic-parity issues.
+Generated 2026-12-22 from `source/kicad/Serial Module.kicad_pcb`. DRC: 0 errors, 0 unconnected items, 0 schematic-parity issues.
 
 ## Files
 | File | Use |
 |---|---|
 | `../gerbers.zip` | Upload to the board house. Contains the four copper layers, masks, paste, silkscreen, outline, and PTH/NPTH Excellon drills (mm). |
-| `jlcpcb_BOM.csv` | JLCPCB assembly BOM (Comment, Designator, Footprint, LCSC Part #). 45 lines, 562 placements. |
-| `jlcpcb_CPL.csv` | JLCPCB pick-and-place (Designator, Mid X, Mid Y, Layer, Rotation). All parts are on the top side. |
-| `BOM_full.csv` | Full BOM with manufacturer part numbers. |
+| `bom-jlcpcb.csv` | JLCPCB assembly BOM (Comment, Designator, Footprint, LCSC Part #). 45 lines, 562 placements. |
+| `positions-jlcpcb.csv` | JLCPCB pick-and-place (Designator, Mid X, Mid Y, Layer, Rotation). All parts are on the top side. |
+| `../bom.csv` | The full parts list, with makers and prices. |
 
 ## Board order settings
 - **Layers:** 4

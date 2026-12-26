@@ -1,0 +1,47 @@
+{
+  "count": { "label": "Ports in use", "max": 8, "start": 8 },
+  "type": { "label": "Connection", "start": "biss", "options": {
+    "rs485": { "name": "RS-485", "note": "2.5 Mbps, 5 V, 105 mA",
+      "example": "Nikon MAR-M60 encoder", "source": "https://www.nikon.com/business/encoder/assets/pdf/absolute-encoder.pdf",
+      "bit": 400, "power": "5V", "send": [], "receive": [1],
+      "drive": { "ENC_{n}_DATA": "data 2.5M" },
+      "load": ["ENC_SUPPLY PORT_{n}+ GND ENC_{n}_V i=0.105", "ENC_TALK ENC_{n}_V GND PORT_{n}_DATA_1+ PORT_{n}_DATA_1- ENC_{n}_DATA"] },
+    "ssi": { "name": "SSI", "note": "1 MHz, 24 V, 50 mA",
+      "example": "POSITAL IXARC encoder", "source": "https://www.posital.com",
+      "bit": 1000, "power": "24V", "send": [1], "receive": [2],
+      "drive": { "FPGA_PORT_{n}_PIN_0": "clock 1M", "ENC_{n}_DATA": "data 1M" },
+      "load": ["ENC_SUPPLY PORT_{n}+ GND ENC_{n}_V i=0.05", "ENC_LISTEN PORT_{n}_DATA_1+ PORT_{n}_DATA_1- GND", "ENC_TALK_5V ENC_{n}_V GND PORT_{n}_DATA_2+ PORT_{n}_DATA_2- ENC_{n}_DATA"] },
+    "endat": { "name": "EnDat 2.2", "note": "8 MHz, 5 V, 85 mA",
+      "example": "HEIDENHAIN ECN 1325 encoder", "source": "https://product.heidenhain.de/JPBC/image/HWP.DE/hlr-system/596629_07_B_02_ExN13xx_Konus.pdf",
+      "bit": 125, "power": "5V", "send": [1], "receive": [2],
+      "drive": { "FPGA_PORT_{n}_PIN_0": "clock 8M", "ENC_{n}_DATA": "data 8M" },
+      "load": ["ENC_SUPPLY PORT_{n}+ GND ENC_{n}_V i=0.085", "ENC_LISTEN PORT_{n}_DATA_1+ PORT_{n}_DATA_1- GND", "ENC_TALK ENC_{n}_V GND PORT_{n}_DATA_2+ PORT_{n}_DATA_2- ENC_{n}_DATA"] },
+    "biss": { "name": "BiSS-C", "note": "10 MHz, 5 V, 115 mA",
+      "example": "Broadcom AS35 encoder", "source": "https://docs.broadcom.com/doc/AS35-M36M-M20S-DS",
+      "bit": 100, "power": "5V", "send": [1], "receive": [2],
+      "drive": { "FPGA_PORT_{n}_PIN_0": "clock 10M", "ENC_{n}_DATA": "data 10M" },
+      "load": ["ENC_SUPPLY PORT_{n}+ GND ENC_{n}_V i=0.115", "ENC_LISTEN PORT_{n}_DATA_1+ PORT_{n}_DATA_1- GND", "ENC_TALK ENC_{n}_V GND PORT_{n}_DATA_2+ PORT_{n}_DATA_2- ENC_{n}_DATA"] }
+  } },
+
+  "circuit": {
+    "cycle_ns": 909.0909,
+    "supplies": { "+24V": 24, "+5V": 5, "+3.3V": 3.3 },
+    "guess": { "+5V_LOGIC": 5.1, "+5V_PORT": 5.4 },
+    "watch": { "Logic supply": "+5V_LOGIC", "Port supply": "+5V_PORT", "Power at port 1": "PORT_1+",
+      "Port 1, pair 1": ["PORT_1_DATA_1+", "PORT_1_DATA_1-"], "Port 1, pair 2": ["PORT_1_DATA_2+", "PORT_1_DATA_2-"] },
+    "always": { "LOGIC_5V_POWER_EN": 3.3 },
+    "lists": {
+      "24V": ["VH_BANK_1_EN4", "VH_BANK_1_EN1", "VH_BANK_1_EN3", "VH_BANK_1_EN2", "VH_BANK_2_EN2", "VH_BANK_2_EN3", "VH_BANK_2_EN1", "VH_BANK_2_EN4"],
+      "5V": ["VL_BANK_1_EN2", "VL_BANK_1_EN3", "VL_BANK_1_EN4", "VL_BANK_1_EN1", "VL_BANK_2_EN4", "VL_BANK_2_EN3", "VL_BANK_2_EN2", "VL_BANK_2_EN1"] },
+    "active": { "{power}": 3.3, "PORT_{n}_LED_GRN": "+5V_LOGIC" },
+    "power": { "5V": { "PORT_5V_POWER_EN": 3.3 } },
+    "send": { "1": { "FPGA_PORT_{n}_PIN_1": 3.3 }, "2": { "FPGA_PORT_{n}_PIN_3": 3.3 } },
+    "receive": {
+      "1": { "PORT_{n}_1BIAS+_OE_N": 0, "PORT_{n}_1BIAS-_OE_N": 0, "PORT_{n}_1BIAS+_DATA": 3.3, "PORT_{n}_1BIAS-_DATA": 0 },
+      "2": { "PORT_{n}_2BIAS+_OE_N": 0, "PORT_{n}_2BIAS-_OE_N": 0, "PORT_{n}_2BIAS+_DATA": 3.3, "PORT_{n}_2BIAS-_DATA": 0 } }
+  },
+
+  "heat": { "air": 25, "junction_to_board": { "THVD1420D": 22, "TPS274160BRLHR": 1.5, "LMR51420YFDDCR": 23, "SN74LVC1T45DCK": 72, "74ACT125": 105, "STM32F411RETx": 25, "LCMXO2-640HC-4TG100I": 25, "J": 5, "L": 10, "D": 25, "R": 35 } },
+
+  "field": { "always": ["U82", "U65"], "always_name": "5 V supplies", "each": ["PORT_{n}_DATA_1", "PORT_{n}_DATA_2"] }
+}
