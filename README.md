@@ -19,6 +19,6 @@ Plug-in card with 8 encoder ports for the [open source robot controller](https:/
 - `gerbers.zip`: send this to a PCB factory
 - `parts.csv`: shopping list
 - `assembly/`: files for having a factory solder the parts on
-- `board.json`: the facts above, for scripts
+- `board.json`: the facts and text shown in the 3D view
 
 Designed by [Excessive Overkill](https://github.com/ExcessiveOverkill). Layout by [J-Mosco](https://github.com/J-Mosco). [License](license.md): CERN-OHL-W v2.

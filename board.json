@@ -1,13 +1,30 @@
 {
   "name": "Serial module",
-  "what": "Plug-in card with 8 encoder ports",
+  "what": "Plug-in card that connects 8 encoders to the open source robot controller.",
+  "highlights": [
+    ["8", "", "encoder ports"],
+    ["12", "Mbps", "per channel"]
+  ],
   "specs": {
     "Size": "85 × 100 mm",
     "Layers": "4",
+    "Channels": "16 RS-422 / RS-485",
+    "Port power": "24 V or 5.4 V",
     "MCU": "STM32F411",
-    "FPGA": "MachXO2"
+    "FPGA": "MachXO2-640"
   },
+  "guide": [
+    { "title": "Card connector", "text": "Plugs into the backplane. Brings in power, 16 signal lines, and a serial link to the microcontroller.", "sheets": ["FPGA Connector"], "main": ["J1"] },
+    { "title": "FPGA", "text": "Joins the controller's 16 signal lines to 32 transceiver lines. Its firmware decides what goes where.", "sheets": ["FPGA MUX"], "main": ["U13"] },
+    { "title": "Transceivers", "text": "Each port has two RS-422 / RS-485 channels. Either one can send or receive. Switchable bias resistors hold a quiet line steady.", "sheets": ["Transceiver pair*"], "main": ["U11", "U66", "D6"] },
+    { "title": "Encoder ports", "text": "Eight RJ45 jacks. Each carries power, two data pairs, and two status lights.", "sheets": ["Transceivers"], "parts": ["J3", "U52", "U53"], "main": ["J3", "U52"] },
+    { "title": "Port power", "text": "Gives each port 24 V or 5.4 V, with adjustable current limits. Jumpers can swap in an outside supply through J5.", "sheets": ["Port Power", "Port Vsense Mux*", "Current Limit Mux*"], "main": ["U15", "JP1", "J5"] },
+    { "title": "5 V supplies", "text": "Two converters step 24 V down: one for the logic, one for the ports.", "sheets": ["Port Power"], "parts": ["U65", "U82", "L1", "L5"], "main": ["U82", "U65"] },
+    { "title": "Microcontroller", "text": "Loads the FPGA, sets the switches, and watches port voltage, current and faults.", "sheets": ["MCU"], "main": ["U1", "D1"] },
+    { "title": "Settings", "text": "15 shift registers hold up to 120 on/off settings: port power, current limits, line bias. The microcontroller sets them all over 5 wires.", "sheets": ["Config Registers"], "main": ["U54"] }
+  ],
   "prices_checked": "2026-12-24",
+  "kit": ["Kits: planned for 2027", "https://excessiveoverkill.com/pages/open-source-robot-controller"],
   "repo": "https://github.com/J-Mosco/serial-module-hardware-dev",
   "view": "https://j-mosco.github.io/serial-module-hardware-dev/"
 }
