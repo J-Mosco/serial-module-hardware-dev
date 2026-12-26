@@ -1,0 +1,121 @@
+# The whole schematic as one SPICE circuit, solved for every setting.   circuit.py repo net.xml out_dir [type:count ...]
+import sys,os,re,json,collections,subprocess as sp,concurrent.futures as cf,xml.etree.ElementTree as ET
+import numpy as np
+repo,netfile,out=sys.argv[1:4]; only=sys.argv[4:]; S=json.load(open(repo+'/source/sims/setup.json')); lib=open(repo+'/source/sims/parts.lib').read(); C=S['circuit']; os.makedirs(out,exist_ok=True)
+NG=os.environ.get('NGSPICE','ngspice'); GROUND=S.get('ground','GND')
+
+# ---- the netlist ----
+root=ET.parse(netfile).getroot(); comp={}; pins=collections.defaultdict(dict); full=[]
+for c in root.find('components'): comp[c.get('ref')]=dict(value=c.findtext('value') or '',part=(c.find('libsource').get('part') if c.find('libsource') is not None else ''),dnp=any(p.get('name')=='dnp' for p in c.findall('property')))
+for n in root.find('nets'):
+    full.append(n.get('name'))
+    for p in n: pins[p.get('ref')][p.get('pin')]=n.get('name')
+short={}
+for n in full: short.setdefault(n.split('/')[-1],[]).append(n)
+def net(k):                                                  # a net by its full name or the end of it
+    if k in short and len(short[k])==1: return short[k][0]
+    if k in full: return k
+    m=[n for n in full if n.endswith('/'+k)]
+    if len(m)==1: return m[0]
+    raise SystemExit(f'net {k}: {m or "not in the schematic"}')
+node={}; used=set()
+for n in full:
+    s=n.split('/')[-1]; s=n if len(short[s])>1 else s; s=re.sub(r'^Net-\((.*)\)$',r'\1',s); s=re.sub(r'(?<=\w)\+(?=_|$)','_p',s); s=re.sub(r'(?<=\w)-(?=_|$)','_n',s); s=re.sub(r'^\+','v',s); s=re.sub(r'\W+','_',s).strip('_').lower(); s='0' if n==GROUND else s
+    assert s not in used,s; used.add(s); node[n]=s
+subs={m[1].upper():m[2].split() for m in re.finditer(r'(?im)^\.subckt\s+(\S+)\s+(.*)$',lib)}
+for k,v in subs.items(): subs[k]=[p for p in v if '=' not in p]
+num=lambda v:(lambda m:float(m[1] or 0)*{'':1,'p':1e-12,'n':1e-9,'u':1e-6,'m':1e-3,'k':1e3,'M':1e6}[m[2]] if m else None)(re.match(r'^([\d.]+)\s*(p|n|u|m|k|M|)',v.replace('µ','u')))
+
+# ---- parts that are the same in every run. Every pin has an ammeter: that is where power and field currents come from ----
+body=[]; meters=[]; left=[]; have=set()
+def meter(ref,pin,n): m=f'{ref}_{pin}'.lower(); body.append(f'V{m} {node[n]} {m}_ 0'); meters.append((ref,pin,n,m)); return m+'_'
+for ref,c in sorted(comp.items(),key=lambda x:(re.sub(r'\d','',x[0]),int(re.sub(r'\D','',x[0]) or 0))):
+    if c['dnp'] or not pins[ref]: continue
+    P=pins[ref]; k=next((x.upper() for x in (c['value'],c['part']) if x.upper() in subs),None); kind=re.sub(r'\d.*','',ref); v=num(c['value'])
+    if k: 
+        a=[]
+        for p in subs[k]: a.append(meter(ref,p,P[p]) if p in P else f'nc_{ref}_{p}'.lower())
+        body.append(f'X{ref} {" ".join(a)} {k}')
+    elif kind in 'RCL' and v and len(P)==2:
+        a,b=meter(ref,'1',P['1']),node[P['2']]; r=ref.lower()
+        body.append({'R':f'R{r} {a} {b} {v:g}','C':f'C{r} {a} {r}_e {v:g}\nR{r} {r}_e {b} {.3 if v>5e-5 else .005}','L':f'L{r} {a} {r}_e {v:g}\nR{r} {r}_e {b} 0.04'}[kind])
+    else: left.append(ref); continue
+    have.add(ref)
+chip={}                                                     # which unmodelled chip pin feeds a net from outside
+for ref in left:
+    if ref[0]=='U':
+        for p,n in pins[ref].items(): chip.setdefault(n,(ref,p))
+touch={n for _,_,n,_ in meters}|{pins[r]['2'] for r in have if r[0] in 'RCL' and len(pins[r])==2 and '2' in pins[r]}
+
+def bits(rate,T,seed=0x5a):                                 # a repeating pseudo-random pattern
+    b=1/rate; r=seed; v=0; o=['0 0']; t=.35*b
+    while t<T:
+        r=((r<<1)|(((r>>6)^(r>>5))&1))&0x7f; w=r&1
+        if w!=v: o+=[f'{t*1e9:.2f}n {v}',f'{t*1e9+2:.2f}n {w}']; v=w
+        t+=b
+    return 'PWL('+' '.join(o)+')'
+def drives(t,n):
+    D=dict(C.get('always',{})); o=S['type']['options'][t]
+    if n: D.update(C.get('power',{}).get(o.get('power'),{}))
+    for i in range(1,n+1):
+        def put(d):
+            for k,v in d.items():
+                k=k.replace('{power}','{'+o.get('power','')+'}'); k=re.sub(r'\{(\w+)\}',lambda m:str(i) if m[1]=='n' else C['lists'][m[1]][i-1],k); D[k]=v
+        put(C.get('active',{})); [put(C['send'][str(p)]) for p in o.get('send',[])]; [put(C['receive'][str(p)]) for p in o.get('receive',[])]; put(o.get('drive',{}))
+    return D
+def deck(t,n):
+    o=S['type']['options'][t]; bit=o['bit']*1e-9; settle=1e-6; cyc=C.get('cycle_ns',1000)*1e-9; win=cyc*max(2,round(10*bit/cyc)); T=settle+win; L=[f'* {S.get("name","board")}: {o["name"]}, {n} in use',lib,'\n* ---- the board, from the KiCad netlist ----',*body,'\n* ---- supplies and settings ----']; fed=[]
+    ext={}
+    def outside(k): 
+        try: return net(k)
+        except SystemExit:
+            if re.search(r'^ENC_|^X_',k): ext[k]=k.lower(); return None
+            raise
+    for k,v in C['supplies'].items(): b=node[net(k)]; L+=[f'Vs_{b} s_{b} 0 {v}',f'Rs_{b} s_{b} {b} 0.01']
+    for k,v in drives(t,n).items():
+        a=outside(k); b=node[a] if a else ext[k]; w=None
+        if isinstance(v,str) and v.split()[0] in('clock','data'):
+            kind,rate=v.split(); f=num(rate); w=f'PULSE(0 3.3 {.25/f*1e9:.1f}n 2n 2n {.5/f*1e9-2:.2f}n {1e9/f:.3f}n)' if kind=='clock' else bits(f,T)
+        if isinstance(v,str) and w is None: src=net(v); L.append(f'Rd_{b} d_{b} {b} 45\nVd_{b} {node[src]} d_{b} 0'); fed.append((a,b,src)); continue
+        L.append(f'Vd_{b} d_{b} 0 {w or v}\nRd_{b} d_{b} {b} 25'); 
+        if a: fed.append((a,b,None))
+    L.append('\n* ---- what is plugged in ----')
+    for i in range(1,n+1):
+        for j,x in enumerate(o.get('load',[])):
+            w=x.replace('{n}',str(i)).split(); a=[]
+            for q in w[1:]:
+                if '=' in q: a.append(q)
+                else: m=outside(q); a.append(node[m] if m else ext[q])
+            L.append(f'Xp{i}_{j} {" ".join(q for q in a if "=" not in q)} {w[0]} {" ".join(q for q in a if "=" in q)}')
+    V=[node[x] for x in full if x in touch and node[x]!='0']; G={node[net(k)]:v for k,v in {**C['supplies'],**C.get('guess',{})}.items()}; G.update({b:(v if isinstance(v,(int,float)) else 0) for k,v in drives(t,n).items() if not k.startswith('ENC_') for b in [node[net(k)]] if not isinstance(v,str) or v[0]!='+'})
+    L.append('.nodeset '+' '.join(f'v({b})={v}' for b,v in G.items())+' '+' '.join(f'v({m[3]}_)={G[node[m[2]]]}' for m in meters if node[m[2]] in G))
+    L+=['\n.options rshunt=1e9 reltol=2e-3 abstol=1e-7 vntol=1e-4 method=gear itl1=2000 itl4=60','.save '+' '.join(f'v({v})' for v in V)+' '+' '.join(f'i(v{m[3]})' for m in meters)+' '+' '.join(f'i(vd_{b})' for _,b,_ in fed)+' '+' '.join(f'i(vs_{node[net(k)]})' for k in C['supplies']),f'.tran 5n {T*1e9:.0f}n {settle*1e9:.0f}n 4n','.end']
+    return '\n'.join(L),fed,settle,win
+def raw(f):
+    b=open(f,'rb').read(); i=b.index(b'Binary:\n'); h=b[:i].decode(); nv=int(re.search(r'No\. Variables:\s*(\d+)',h)[1]); names=[l.split()[1].lower() for l in h[h.index('Variables:\n',h.index('No. Points'))+11:].strip().splitlines()]; d=np.frombuffer(b[i+8:],float); return names,d[:len(d)//nv*nv].reshape(-1,nv).T
+
+def run(job):
+    t,n=job; tag=f'{t}-{n}'; f=f'{out}/{tag}'; text,fed,settle,win=deck(t,n); open(f+'.cir','w').write(text)
+    p=sp.run([NG,'-b','-r',f+'.raw',f+'.cir'],stdin=sp.DEVNULL,capture_output=True,text=True,timeout=float(os.environ.get('LIMIT',900)),env={**os.environ,'OMP_NUM_THREADS':'1'}); log=p.stdout+p.stderr; open(f+'.log','w').write(log)
+    try: names,d=raw(f+'.raw')
+    except Exception as e: raise RuntimeError(f'{tag}: ngspice failed: {log[-900:]}')
+    os.remove(f+'.raw'); t0=d[0]; ix={k:i for i,k in enumerate(names)}; g=np.linspace(settle,settle+win,801)[:-1]
+    if t0[-1]<settle+win*.98: raise RuntimeError(f'{tag}: stopped at {t0[-1]*1e6:.2f} us: {log[-600:]}')
+    q=lambda k:np.interp(g,t0,d[ix[k]]); V={x:q(f'v({node[x]})') if node[x]!='0' else 0*g for x in full if x in touch}; I={}; mean=lambda k:np.trapezoid(d[ix[k]],t0)/(t0[-1]-t0[0])
+    P=collections.defaultdict(float); integ=lambda a,b:np.trapezoid(a*b,t0)/(t0[-1]-t0[0]); vv=lambda x:d[ix[f'v({node[x]})']] if node[x]!='0' else 0*t0
+    for ref,pin,x,m in meters:
+        i=d[ix[f'i(v{m})']]; P[ref]+=integ(i,vv(x)); I[ref+'.'+pin]=np.interp(g,t0,i)
+        if ref[0] in 'RCL' and not ref[1:2].isalpha() and comp[ref]['value'] and len(pins[ref])==2 and '2' in pins[ref] and ref+'.2' not in {r+'.'+p for r,p,_,_ in meters}: I[ref+'.2']=-I[ref+'.1']; r0={'C':.3 if num(comp[ref]['value'])>5e-5 else .005,'L':.04}.get(ref[0]); P[ref]=integ(i,i)*r0 if r0 else integ(i,vv(x)-vv(pins[ref]['2']))   # coils and capacitors only heat through their resistance
+       
+    for a,b,src in fed:                                        # a chip output that was set from outside: put its current on that chip's pin
+        i=d[ix[f'i(vd_{b})']]
+        if a in chip: r,p=chip[a]; k=r+'.'+p; I[k]=I.get(k,0)+(np.interp(g,t0,i) if src is None else -np.interp(g,t0,i))
+    supply={k:-mean(f'i(vs_{node[net(k)]})')*v for k,v in C['supplies'].items()}
+    np.savez_compressed(f+'.npz',t=(g-settle)*1e6,nets=list(V),V=np.array(list(V.values()),np.float32),pins=list(I),I=np.array(list(I.values()),np.float32),parts=list(P),P=np.array(list(P.values())),supply=json.dumps(supply))
+    return tag,supply,sum(P.values()),max(P,key=P.get),max(P.values()),len(t0)
+jobs=[(t,n) for t in S['type']['options'] for n in range(S['count']['max']+1)]
+if only: jobs=[(x.split(':')[0],int(x.split(':')[1])) for x in only]
+print(len(have),'parts simulated,',len(left),'left out:',' '.join(sorted(left)))
+with cf.ThreadPoolExecutor(min(len(jobs),(os.cpu_count() or 4)-10)) as e:
+    for f in cf.as_completed([e.submit(run,j) for j in jobs]):
+        t,s,p,m,mp,k=f.result(); print(f'{t:9} in {sum(s.values()):6.2f} W {({a:round(float(b),2) for a,b in s.items()})} on board {p:.2f} W, most {m} {mp:.3f} W, {k} steps',flush=True)

@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 
 export const TOP = 1.55;                                   // top of the bare board, mm
-export const U = { dim: { value: 1 }, shade: { value: null }, shadeOn: { value: 0 }, size: { value: new THREE.Vector2(1, 1) } };   // shared by everything on the board
+export const U = { dim: { value: 1 }, shade: { value: null }, shadeOn: { value: 0 }, size: { value: new THREE.Vector2(1, 1) },
+  sim: { value: 0 }, ramp: { value: null }, netv: { value: null }, heat0: { value: null }, heat1: { value: null } };   // shared by everything on the board
 export const lin = c => new THREE.Color().setStyle(c, THREE.LinearSRGBColorSpace);
 
 // ---- the packed board file ----
@@ -48,17 +49,22 @@ float cut(){ ivec2 c=ivec2(floor((vB+1.)/hc)),z=textureSize(hg,0); if(c.x<0||c.y
 export const LIGHT = `
 uniform float dim,shadeOn; uniform sampler2D shade; uniform vec2 size;
 vec3 light(vec3 c,vec3 n,vec3 w,float gloss,float shine,float occ){ vec3 v=normalize(cameraPosition-w); if(dot(n,v)<0.) n=-n; float d=max(dot(n,normalize(vec3(-.45,.85,.35))),0.)+.35*max(dot(n,normalize(vec3(.3,-.9,-.3))),0.); vec3 r=reflect(-v,n); float s=pow(max(dot(r,normalize(vec3(-.35,.75,-.55))),0.),gloss)+.5*pow(max(dot(r,normalize(vec3(.6,.7,.1))),0.),gloss*1.6); return c*(.42+.66*d)*occ+shine*s*occ*mix(vec3(1.),c*1.6,.55); }`;
+// what a sim paints on the board. sim: 1 voltages, 2 temperatures, 3 fields (the board steps back). role: 0 board, 1 copper, 2 a net picked out
+const PAINT = `uniform float sim,role; uniform sampler2D ramp,netv,heat0,heat1;
+vec3 paint(vec3 c,float k,vec2 b,float up){ float l=dot(c,vec3(.3,.55,.15));
+  if(sim<1.5){ if(role<.5) return vec3(l*.24+.045); int i=int(k+.5); vec4 q=texelFetch(netv,ivec2(i&255,i>>8),0); return q.g<.5?vec3(.13):texture2D(ramp,vec2(q.r*.996+.002,.5)).rgb*(role>1.5?1.1:.86+.4*l); }
+  if(role>1.5) return c; if(sim>2.5) return vec3(l*.34+.02); float t=(up>0.?texture2D(heat1,b/size):texture2D(heat0,b/size)).r; return texture2D(ramp,vec2(t*.996+.002,.5)).rgb*(.76+.5*l); }`;
 const NEAR = `float occ(vec2 b){ return mix(1.,texture2D(shade,b/size).r,shadeOn); }`;
 
 // one material for every flat thing. lit: 0 plain colour, 1 lit. hot: the net to brighten. key: stencil role.
-export function flat(d, color, { stroke = false, lit = 1, gloss = 30, shine = .1, top = 0, op = { value: 1 }, hot = { value: -1 }, write = 0, only = 0, not = 0, solid = false } = {}) {
+export function flat(d, color, { stroke = false, lit = 1, gloss = 30, shine = .1, top = 0, op = { value: 1 }, hot = { value: -1 }, write = 0, only = 0, not = 0, solid = false, role = 0 } = {}) {
   d.hu ??= holeMap(d);
-  const m = new THREE.ShaderMaterial({ side: 2, transparent: !solid, depthWrite: solid, uniforms: { color: { value: lin(color) }, lit: { value: lit }, gloss: { value: gloss }, shine: { value: shine }, top: { value: top }, op, hot, ...d.hu, ...U },
+  const m = new THREE.ShaderMaterial({ side: 2, transparent: !solid, depthWrite: solid, uniforms: { color: { value: lin(color) }, lit: { value: lit }, gloss: { value: gloss }, shine: { value: shine }, top: { value: top }, role: { value: role }, op, hot, ...d.hu, ...U },
     vertexShader: stroke
       ? `attribute vec4 seg; attribute float wid,net; varying vec2 vB,vP; varying float vK,vL,vR; varying vec3 vN,vW; void main(){ vK=net; vec2 a=seg.xy,b=seg.zw,d=b-a; float L=length(d); vec2 u=L>1e-5?d/L:vec2(1.,0.); vR=wid*.5; vL=L; float e=vR*1.06+.004,x=position.x<.5?-e:L+e,y=(position.z-.5)*2.*e; vP=vec2(x,y); vec2 p=a+u*x+vec2(-u.y,u.x)*y; vB=p; vN=mat3(modelMatrix)*vec3(0.,1.,0.); vec4 w=modelMatrix*vec4(p.x,0.,p.y,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`
       : `attribute float net; varying vec2 vB; varying float vK; varying vec3 vN,vW; void main(){ vK=net; vB=position.xz; vN=mat3(modelMatrix)*normal; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
-    fragmentShader: `uniform vec3 color; uniform float lit,gloss,shine,top,op,hot; varying float vK; varying vec3 vN,vW; ${stroke ? 'varying vec2 vP; varying float vL,vR;' : ''} ${CUT} ${LIGHT} ${NEAR}
-      void main(){ float al=1.; ${stroke ? 'float q=length(vec2(vP.x-clamp(vP.x,0.,vL),vP.y))-vR; al=clamp(.5-q/max(fwidth(q),1e-5),0.,1.);' : ''} al*=cut(); if(al<.02) discard; vec3 c=color; if(hot>.5&&abs(vK-hot)<.5) c=mix(c,vec3(1.),.6); float o=top>.5?occ(vB):1.; if(lit>.5) c=light(c,normalize(vN),vW,gloss,shine,o); gl_FragColor=vec4(c*dim,al*op); }` });
+    fragmentShader: `uniform vec3 color; uniform float lit,gloss,shine,top,op,hot; varying float vK; varying vec3 vN,vW; ${stroke ? 'varying vec2 vP; varying float vL,vR;' : ''} ${CUT} ${LIGHT} ${NEAR} ${PAINT}
+      void main(){ float al=1.; ${stroke ? 'float q=length(vec2(vP.x-clamp(vP.x,0.,vL),vP.y))-vR; al=clamp(.5-q/max(fwidth(q),1e-5),0.,1.);' : ''} al*=cut(); if(al<.02) discard; vec3 c=color; float o=top>.5?occ(vB):1.; bool h=hot>.5&&abs(vK-hot)<.5; if(h) c=mix(c,vec3(1.),.6); if(lit>.5) c=light(c,normalize(vN),vW,gloss,shine,o); if(sim>.5){ c=paint(c,vK,vB,vN.y); if(h) c=mix(c,vec3(1.),.5); } gl_FragColor=vec4(c*dim,al*op); }` });
   if (solid) m.alphaToCoverage = true;
   if (write) { m.stencilWrite = true; m.stencilRef = write; m.stencilZPass = THREE.ReplaceStencilOp }
   if (only || not) { m.stencilWrite = true; m.stencilRef = only || not; m.stencilFunc = only ? THREE.EqualStencilFunc : THREE.NotEqualStencilFunc }
@@ -71,7 +77,7 @@ export function barrels(d, span, op) {
   const g = new THREE.InstancedBufferGeometry(), N = 18, p = [], ix = [], h = layerGeo(d, 'holes').s; for (let i = 0; i <= N; i++) { const a = i / N * 2 * Math.PI; p.push(Math.cos(a), 0, Math.sin(a), Math.cos(a), 1, Math.sin(a)); if (i < N) ix.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2) }
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); for (const k of ['seg', 'wid', 'net']) g.setAttribute(k, h.attributes[k]); g.instanceCount = h.instanceCount;
   const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: 2, transparent: true, uniforms: { span, op, ...U }, vertexShader: `attribute vec4 seg; attribute float wid,net; uniform vec2 span; varying vec3 vN,vW; varying float vK; void main(){ vK=net; vec2 u=seg.zw-seg.xy,q=position.xz,c=dot(q,u)>0.?seg.zw:seg.xy,p=c+q*wid*.5; vN=vec3(-q.x,0.,-q.y); float y=mix(span.x,span.y,position.y); if(vK<.5&&span.y-span.x>3.) p=vec2(-1e4); vec4 w=modelMatrix*vec4(p.x,y,p.y,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
-    fragmentShader: `uniform float op; varying vec3 vN,vW; varying float vK; ${LIGHT} void main(){ vec3 c=vK>.5?vec3(.78,.76,.70):vec3(.55,.52,.36); gl_FragColor=vec4(light(c,normalize(vN),vW,20.,.25,.8)*dim,op); }` })); m.frustumCulled = false; return m;
+    fragmentShader: `uniform float op; varying vec3 vN,vW; varying float vK; uniform float sim; ${LIGHT} void main(){ vec3 c=vK>.5?vec3(.78,.76,.70):vec3(.55,.52,.36); c=light(c,normalize(vN),vW,20.,.25,.8); if(sim>.5) c=vec3(dot(c,vec3(.33))*.4); gl_FragColor=vec4(c*dim,op); }` })); m.frustumCulled = false; return m;
 }
 
 // ---- parts: one mesh per shape, drawn as instances ----
@@ -80,10 +86,12 @@ const STUDIO = `
 float soft(vec2 p,vec2 c,vec2 h,float b){ vec2 q=(h-abs(p-c))/b; return smoothstep(-1.,1.,q.x)*smoothstep(-1.,1.,q.y); }
 vec3 room(vec3 r,float b){ float s=mix(.10,.62,smoothstep(-.7,.95,r.y)); if(r.y>.02){ vec2 p=r.xz/r.y; s+=1.45*soft(p,vec2(-.55,-.75),vec2(.55,.8),b)*smoothstep(.02,.25,r.y); s+=.9*soft(p,vec2(1.5,.3),vec2(.35,1.4),b)*smoothstep(.02,.25,r.y); } float a=atan(r.x,r.z); s+=.55*soft(vec2(a,r.y),vec2(-.9,.12),vec2(.42,.5),b*.6)+.35*soft(vec2(a,r.y),vec2(1.7,.1),vec2(.3,.45),b*.6); return s*mix(vec3(.94,.97,1.05),vec3(1.05,1.,.94),smoothstep(-.4,.9,r.y)); }`;
 function partMaterial() {   // painted plastic or bare metal, under two soft boxes
-  return new THREE.ShaderMaterial({ side: 2, uniforms: U,
-    vertexShader: `attribute float hl; attribute vec4 color; varying vec4 vC; varying float vH; varying vec3 vN,vW; void main(){ vH=hl; vC=color; vec4 w=modelMatrix*instanceMatrix*vec4(position,1.); vW=w.xyz; vN=mat3(modelMatrix)*mat3(instanceMatrix)*normal; vec4 q=viewMatrix*w; q.xyz*=1.-dot(sqrt(color.rgb),vec3(.3,.55,.15))*.05/max(1.,length(q.xyz)); gl_Position=projectionMatrix*q; }`,   // surfaces that touch exactly never flicker
-    fragmentShader: `uniform float dim,shadeOn; uniform sampler2D shade; uniform vec2 size; varying vec4 vC; varying float vH; varying vec3 vN,vW; ${STUDIO}
-      void main(){ vec3 n=normalize(vN),v=normalize(cameraPosition-vW); if(dot(n,v)<0.) n=-n; float m=vC.a,rough=mix(.42,.2,m),nv=max(dot(n,v),0.); vec3 c=vC.rgb,f0=mix(vec3(.045),c,m);
+  return new THREE.ShaderMaterial({ side: 2, transparent: false, uniforms: { ...U, glass: { value: 0 } },
+    vertexShader: `attribute float hl,tv; attribute vec4 color; varying vec4 vC; varying float vH,vT; varying vec3 vN,vW; void main(){ vH=hl; vT=tv; vC=color; vec4 w=modelMatrix*instanceMatrix*vec4(position,1.); vW=w.xyz; vN=mat3(modelMatrix)*mat3(instanceMatrix)*normal; vec4 q=viewMatrix*w; q.xyz*=1.-dot(sqrt(color.rgb),vec3(.3,.55,.15))*.05/max(1.,length(q.xyz)); gl_Position=projectionMatrix*q; }`,   // surfaces that touch exactly never flicker
+    fragmentShader: `uniform float dim,shadeOn; uniform sampler2D shade; uniform vec2 size; uniform float sim,glass; uniform sampler2D ramp; varying vec4 vC; varying float vH,vT; varying vec3 vN,vW; ${STUDIO}
+      void main(){ vec3 n=normalize(vN),v=normalize(cameraPosition-vW); if(dot(n,v)<0.) n=-n;
+        if(sim>.5){ float d=.42+.45*max(dot(n,normalize(vec3(-.42,.8,.42))),0.)+.2*max(dot(n,normalize(vec3(.7,.25,.55))),0.),l=sqrt(dot(vC.rgb,vec3(.3,.55,.15))),r=pow(1.-max(dot(n,v),0.),3.); vec3 b=sim>1.5&&sim<2.5?texture2D(ramp,vec2(vT*.996+.002,.5)).rgb*(.42+.68*d)+r*.07:vec3((.045+.15*l)*(.5+d)+r*.05); gl_FragColor=vec4(b*mix(dim,1.,min(vH*2.,1.))+vH*(.07+.16*max(n.y,0.)),glass>.5?min(1.,.05+.3*r+.75*vH):1.); return; }
+        float m=vC.a,rough=mix(.42,.2,m),nv=max(dot(n,v),0.); vec3 c=vC.rgb,f0=mix(vec3(.045),c,m);
         float up=smoothstep(.5,.9,n.y),o=texture2D(shade,(vW.xz+size*.5+n.xz*.4*(1.-up))/size).r; o=mix(1.,mix(mix(o,1.,smoothstep(0.,4.5,abs(vW.y-.8)-.8)),o,up),shadeOn);
         vec3 d=mix(vec3(.20,.21,.23),vec3(.72,.72,.70),n.y*.5+.5)+vec3(1.02,1.,.95)*max(dot(n,normalize(vec3(-.42,.8,.42))),0.)+.28*max(dot(n,normalize(vec3(.7,.25,.55))),0.);
         vec3 f=f0+(1.-f0)*pow(1.-nv,5.)*(1.-rough)*.8; vec3 e=c*d*(1.-m*.82)*o+room(reflect(-v,n),rough)*f*mix(.35,1.,o);
@@ -96,11 +104,11 @@ function shape(d, i) {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 4, true)); g.setAttribute('color', new THREE.BufferAttribute(C, 4, true)); g.setIndex(new THREE.BufferAttribute(d.ib(p.i), 1)); return g;
 }
 export function makeParts(d) {
-  const g = new THREE.Group(), M = partMaterial(), slot = new Map();
-  const add = (geo, list) => { const h = new THREE.InstancedBufferAttribute(new Float32Array(list.length), 1); geo.setAttribute('hl', h); const im = new THREE.InstancedMesh(geo, M, list.length); list.forEach(([r, m], i) => { im.setMatrixAt(i, m); if (r >= 0) (slot.get(r) ?? slot.set(r, []).get(r)).push([h, i]) }); im.computeBoundingSphere(); g.add(im) };
+  const g = new THREE.Group(), M = partMaterial(), slot = new Map(), warm = new Map();
+  const add = (geo, list) => { const h = new THREE.InstancedBufferAttribute(new Float32Array(list.length), 1); geo.setAttribute('hl', h); const tv = new THREE.InstancedBufferAttribute(new Float32Array(list.length), 1); geo.setAttribute('tv', tv); list.forEach(([q], i) => { if (q >= 0) (warm.get(q) ?? warm.set(q, []).get(q)).push([tv, i]) }); const im = new THREE.InstancedMesh(geo, M, list.length); list.forEach(([r, m], i) => { im.setMatrixAt(i, m); if (r >= 0) (slot.get(r) ?? slot.set(r, []).get(r)).push([h, i]) }); im.computeBoundingSphere(); g.add(im) };
   d.protos.forEach((p, i) => add(shape(d, i), p.at.map(a => [a[0], new THREE.Matrix4().set(a[1], a[4], a[7], a[10], a[2], a[5], a[8], a[11], a[3], a[6], a[9], a[12], 0, 0, 0, 1)])));
   const B = d.parts.map((p, i) => [p, i]).filter(([p]) => !p[10] && p[9] - p[8] > .1); if (B.length) { const q = box.clone(), n = q.attributes.position.count, c = new Float32Array(n * 4).fill(.022); for (let i = 3; i < c.length; i += 4) c[i] = 0; q.setAttribute('color', new THREE.BufferAttribute(c, 4)); add(q, B.map(([p, i]) => [i, new THREE.Matrix4().makeScale(p[6] - p[4], p[9] - p[8], p[7] - p[5]).setPosition((p[4] + p[6]) / 2, (p[8] + p[9]) / 2, (p[5] + p[7]) / 2)])) }
-  let lit = new Map(); g.light = want => { for (const [i, v] of lit) if (want.get(i) !== v) for (const [a, j] of slot.get(i) ?? []) { a.setX(j, 0); a.needsUpdate = true } for (const [i, v] of want) if (lit.get(i) !== v) for (const [a, j] of slot.get(i) ?? []) { a.setX(j, v); a.needsUpdate = true } lit = want }; return g;
+  let lit = new Map(); g.light = want => { for (const [i, v] of lit) if (want.get(i) !== v) for (const [a, j] of slot.get(i) ?? []) { a.setX(j, 0); a.needsUpdate = true } for (const [i, v] of want) if (lit.get(i) !== v) for (const [a, j] of slot.get(i) ?? []) { a.setX(j, v); a.needsUpdate = true } lit = want }; g.glass = on => { M.uniforms.glass.value = +on; M.transparent = on; M.depthWrite = !on; for (const m of g.children) m.renderOrder = on ? 300 : 0 }; g.warm = f => { for (const [i, a] of warm) for (const [t, j] of a) { t.setX(j, f(i)); t.needsUpdate = true } }; return g;
 }
 // part numbers printed on the chips, as on the real ones
 export function markings(d, maxAniso) {
@@ -136,3 +144,32 @@ export function netShapes(d, l, want) {
   if (G.p) { const P = G.p.attributes.position.array, K = G.p.attributes.net.array, X = G.p.index.array, x = []; for (let i = 0; i < X.length; i += 3) if (want.has(K[X[i]])) { const [a, b, c] = [X[i] * 3, X[i + 1] * 3, X[i + 2] * 3]; out.area += Math.abs((P[b] - P[a]) * (P[c + 2] - P[a + 2]) - (P[c] - P[a]) * (P[b + 2] - P[a + 2])) / 2; x.push(X[i], X[i + 1], X[i + 2]) } if (x.length) { const map = new Map(), p = [], k = [], y = new Uint32Array(x.length); x.forEach((v, i) => { let n = map.get(v); if (n == null) { map.set(v, n = k.length); p.push(P[v * 3], 0, P[v * 3 + 2]); k.push(K[v]) } y[i] = n }); out.p = areaGeo(new Float32Array(p), new Float32Array(k), y) } } return out;
 }
 export const drop = g => { if (!g) return; if (g.isInstancedBufferGeometry) { g.index = null; delete g.attributes.position; delete g.attributes.normal } g.dispose() };   // those three are shared
+
+// ---- sims: colour ramps, one value per net, a face of the board, and a field in the space around it ----
+export const RAMPS = { circuit: ['#2c3947', '#1d8a84', '#5fd08f', '#f6f1a4'], heat: ['#1b0c2e', '#4a1259', '#8c1f5c', '#c93b45', '#f0702c', '#fbb041', '#fdf3b0'], magnetic: ['#141a3c', '#27408f', '#2f74c9', '#45aee0', '#93e0ee', '#f2fdff'], electric: ['#241338', '#53268a', '#8a3fc4', '#c264dd', '#eb9ce6', '#fff0fb'] };
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); export const rampAt = (k, t) => { const c = RAMPS[k], x = Math.min(1, Math.max(0, t)) * (c.length - 1), i = Math.min(c.length - 2, Math.floor(x)), a = rgb(c[i]), b = rgb(c[i + 1]); return a.map((v, j) => Math.round(v + (b[j] - v) * (x - i))) };
+const tex = (a, w, h, fmt, near) => { const t = new THREE.DataTexture(a, w, h, fmt); t.minFilter = t.magFilter = near ? THREE.NearestFilter : THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; return t };
+export const rampTex = k => tex(new Uint8Array(Array.from({ length: 256 }, (_, i) => [...rampAt(k, i / 255), 255]).flat()), 256, 1, THREE.RGBAFormat);
+export const netTex = n => tex(new Uint8Array(256 * 4 * Math.ceil(n / 256)), 256, Math.ceil(n / 256), THREE.RGBAFormat, true);
+export const faceTex = (a, nx, ny) => tex(a, nx, ny, THREE.RedFormat);
+// The stored field has 255 steps. Away from the copper it is smooth, so the steps are smoothed out there; close to it nothing is touched.
+function soften(a, v) { const n = a.length, sx = 1, sy = v.nx, sz = v.nx * v.ny, w = Float32Array.from({ length: v.nz }, (_, k) => { const z = v.z0 + (k + .5) * v.d, h = Math.max(z - TOP, -z); return Math.min(1, Math.max(0, (h - 1.2) / 2.5)) }); let A = Float32Array.from(a), B = new Float32Array(n); for (let pass = 0; pass < 2; pass++) for (const s of [sx, sy]) { for (let i = 0; i < n; i++) { const t = w[(i / sz) | 0], x = s == 1 ? i % sy : ((i % sz) / sy) | 0, m = s == 1 ? v.nx : v.ny; B[i] = !t || !x || x == m - 1 ? A[i] : A[i] * (1 - t / 2) + (A[i - s] + A[i + s]) * t / 4 } [A, B] = [B, A] } const H = new Uint16Array(n), f = THREE.DataUtils.toHalfFloat, T = softTable ??= Uint16Array.from({ length: 4081 }, (_, i) => f(i / 4080)); for (let i = 0; i < n; i++) H[i] = T[Math.round(A[i] * 16)]; return H }
+let softTable = null;
+// The field. Either nested shells, each one a fixed step stronger than the last, or a cut through it at one height.
+export function volume(d) {
+  const u = { vol: { value: null }, lo: { value: new THREE.Vector3() }, sz: { value: new THREE.Vector3(1, 1, 1) }, bd: { value: new THREE.Vector4() }, cutY: { value: -1 }, steps: { value: 7 }, ramp: U.ramp, op: { value: 1 } };
+  const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false, uniforms: u, vertexShader: 'varying vec3 vW; void main(){ vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+    fragmentShader: `precision highp sampler3D; uniform sampler3D vol; uniform sampler2D ramp; uniform vec3 lo,sz; uniform vec4 bd; uniform float cutY,steps,op; varying vec3 vW;
+    float F(vec3 w){ vec3 q=(w-lo)/sz; return texture(vol,q.xzy).r; } vec3 C(float s){ return texture2D(ramp,vec2(s*.996+.002,.5)).rgb; }
+    void main(){ vec3 o=cameraPosition,r=normalize(vW-o),a=(lo-o)/r,b=(lo+sz-o)/r,p=min(a,b),q=max(a,b); float t0=max(max(p.x,p.y),max(p.z,0.)),t1=min(q.x,min(q.y,q.z)); if(t1<=t0) discard;
+      if(cutY>-50.){ float t=(cutY-o.y)/r.y; if(t<t0||t>t1) discard; float s=F(o+r*t),k=s*steps,e=abs(fract(k-.5)-.5)/max(fwidth(k),1e-4); float al=smoothstep(.0,.08,s)*.86; vec3 c=mix(C(s)*1.18+.05,C(s),clamp(e,0.,1.)); vec2 g=(o+r*t).xz,m=(bd.zw-bd.xy)*.5,d=abs(g-(bd.xy+bd.zw)*.5)-m; float edge=abs(max(d.x,d.y))/max(length(fwidth(g))*.8,1e-4); c=mix(vec3(1.),c,clamp(edge,.35,1.)); gl_FragColor=vec4(c,al*op); return; }
+      float hit=0.; for(int i=0;i<2;i++){ float y=i==0?${TOP}:0.; if((i==0)==(r.y<0.)){ float t=(y-o.y)/r.y; vec2 g=(o+r*t).xz; if(t>t0&&t<t1&&g.x>bd.x&&g.y>bd.y&&g.x<bd.z&&g.y<bd.w){ t1=t; hit=1.; } } }
+      const int N=110; float dt=(t1-t0)/float(N),was=F(o+r*t0),A=0.; vec3 c=vec3(0.);
+      for(int i=1;i<=N;i++){ float t=t0+dt*float(i),s=F(o+r*t),n0=floor(min(was,s)*steps),n1=floor(max(was,s)*steps);
+        if(n1>n0){ vec3 w=o+r*(t-dt*.5),g=vec3(F(w+vec3(1.,0.,0.))-F(w-vec3(1.,0.,0.)),F(w+vec3(0.,1.,0.))-F(w-vec3(0.,1.,0.)),F(w+vec3(0.,0.,1.))-F(w-vec3(0.,0.,1.))); g=normalize(g+1e-6); float f=1.-abs(dot(g,r)),k=n1/steps,e=min(min(min(w.x-lo.x,lo.x+sz.x-w.x),min(w.z-lo.z,lo.z+sz.z-w.z)),min(w.y-lo.y,lo.y+sz.y-w.y)),al=(.05+.34*f*f)*(.55+.75*k)*smoothstep(0.,5.,e); c+=(1.-A)*al*(C(k)*(.8+.5*max(-g.y,0.))+.06); A+=(1.-A)*al; if(A>.97) break; }
+        was=s; }
+      if(hit>.5){ float s=was,al=smoothstep(.05,.5,s)*.62; c+=(1.-A)*al*C(s); A+=(1.-A)*al; }
+      if(A<.004) discard; gl_FragColor=vec4(c/A,A*op); }` })); m.frustumCulled = false; m.renderOrder = 600; m.visible = false;
+  let t3 = null; m.fill = (a, v, root, levels) => { a = soften(a, v); if (!t3) { t3 = new THREE.Data3DTexture(a, v.nx, v.ny, v.nz); t3.format = THREE.RedFormat; t3.type = THREE.HalfFloatType; t3.minFilter = t3.magFilter = THREE.LinearFilter; t3.unpackAlignment = 1; u.vol.value = t3 } t3.image.data = a; t3.needsUpdate = true; u.steps.value = levels; u.lo.value.set(v.x0 + root.x, v.z0, v.y0 + root.z); u.sz.value.set(v.nx * v.d, v.nz * v.d, v.ny * v.d); u.bd.value.set(d.e[0] + root.x, d.e[1] + root.z, d.e[2] + root.x, d.e[3] + root.z); m.scale.copy(u.sz.value); m.position.copy(u.lo.value).addScaledVector(u.sz.value, .5) };
+  m.u = u; return m;
+}

@@ -3,7 +3,7 @@
 # Needs: KiCad 10 (kicad-cli), Node 20+, Python with `pip install numpy cadquery-ocp`.
 # KIPY = a Python that can `import pcbnew`.  PY = the Python with numpy and cadquery-ocp.   PAGE_ONLY=1 skips the board conversion.
 set -euo pipefail; repo=$(realpath "$1"); cd "$(dirname "$0")"; PY=${PY:-python3}; KIPY=${KIPY:-python3}
-pro=$(ls "$repo"/kicad/*.kicad_pro); pcb="${pro%.kicad_pro}.kicad_pcb"; sch="${pro%.kicad_pro}.kicad_sch"; [ -d node_modules ] || npm install --silent
+pro=$(ls "$repo"/source/kicad/*.kicad_pro); pcb="${pro%.kicad_pro}.kicad_pcb"; sch="${pro%.kicad_pro}.kicad_sch"; [ -d node_modules ] || npm install --silent
 if [ -z "${PAGE_ONLY:-}" ]; then
   rm -rf work; mkdir -p work/svg work/drill work/sch; run=(); n=0
   bg(){ n=$((n+1)); "$@" >"work/log$n.txt" 2>&1 & run+=($!); }
@@ -15,7 +15,7 @@ if [ -z "${PAGE_ONLY:-}" ]; then
   bg $KIPY convert/nets.py "$pcb" work/nets.json
   model(){ kicad-cli pcb export step -f --subst-models --no-board-body -o work/parts.step "$pcb" && "$PY" convert/step2glb.py work/parts.step work/parts.glb 0.02 0.3; }; bg model
   for p in "${run[@]}"; do wait "$p" || { tail -n5 work/log*.txt; exit 1; }; done
-  "$PY" convert/parts.py "$pcb" work/parts.glb "$repo/parts.csv" work/parts.json
+  "$PY" convert/parts.py "$pcb" work/parts.glb "$repo/outputs/bom.csv" work/parts.json
   node convert/board.mjs & a=$!; node convert/schematic.mjs "$sch"; wait $a
 fi
 node page.mjs "$repo"
