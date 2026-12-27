@@ -1,7 +1,7 @@
 // The board: one scene that can turn, pull apart into its layers, or lie flat.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { TOP, U, lin, flat, layer, face, slab, barrels, makeParts, markings, bakeShade, netAt, netShapes, drop, rampTex, netTex, faceTex, volume } from './gfx.js';
+import { TOP, U, lin, flat, layer, face, slab, barrels, makeParts, markings, bakeShade, netAt, netShapes, drop, rampTex, faceTex } from './gfx.js';
 
 export const LAYERS = { 'F.Paste': 'Top paste', 'F.Silkscreen': 'Top silkscreen', 'F.Mask': 'Top mask', 'F.Cu': 'Top copper', 'In1.Cu': 'Inner 1', 'In2.Cu': 'Inner 2', 'B.Cu': 'Bottom copper', 'B.Mask': 'Bottom mask', 'B.Silkscreen': 'Bottom silkscreen' };
 export const HUE = { 'F.Cu': '#ff5a4a', 'In1.Cu': '#18b87c', 'In2.Cu': '#b57bec', 'B.Cu': '#4f7dff' };   // one colour per copper layer, only where a net crosses several
@@ -9,7 +9,7 @@ const COPPER = '#c9793f', TIN = '#c9c6bb', MASK = '#0d5a34', SILK = '#eceade', C
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, ease = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2, mix = (a, b, t) => a + (b - a) * t;
 
 export function boardView(host, D, on) {
-  U.size.value.set(D.w, D.h); U.ramp.value ??= rampTex('heat'); U.netv.value ??= netTex(D.nets.length); U.heat0.value ??= U.heat1.value ??= faceTex(new Uint8Array(1), 1, 1);
+  U.size.value.set(D.w, D.h); U.ramp.value ??= rampTex('heat'); U.heat0.value ??= U.heat1.value ??= faceTex(new Uint8Array(1), 1, 1);
   const R = new THREE.WebGLRenderer({ antialias: true, stencil: true, alpha: true, powerPreference: 'high-performance' }), cv = R.domElement; host.prepend(cv); R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.debug.checkShaderErrors = false; R.autoClear = true; R.setClearColor(0, 0); R.sortObjects = true;
   const S = new THREE.Scene();
   const cam = new THREE.PerspectiveCamera(26, 1, 1, 9000), ctl = new OrbitControls(cam, cv); ctl.enableDamping = !calm; ctl.dampingFactor = .11; ctl.zoomToCursor = true; ctl.minDistance = 8; ctl.maxDistance = 9000; ctl.zoomSpeed = 1.4;
@@ -50,28 +50,23 @@ export function boardView(host, D, on) {
   function lay() {
     const e = now.open, pull = e > .002, solo = st.layer; for (const p of Object.values(plates)) {
       const k = now.fade[p.l] ?? 1, cu = p.l.endsWith('.Cu'), inner = p.l.startsWith('In'), paste = p.l.endsWith('Paste'), want = solo ? (pull ? true : solo == p.l) : pull || (!inner && !paste); p.g.visible = want && k > .01; if (p.g.visible) p.build();
-      p.g.position.y = p.y + (p.slot * GAP - (p.y - TOP / 2)) * e; p.op.value = k * (paste && !solo ? Math.min(1, e * 4) : 1); const alone = solo == p.l; p.back.visible = alone || (cu && pull); p.backOp.value = alone ? 1 : k * Math.min(.62, e * 3); p.rim.visible = pull || alone; p.rim.material.opacity = (alone ? .5 : .22) * (alone ? 1 : k) * (alone && !pull ? 1 : Math.min(1, e * 5)); if (p.film) p.film.value = k * (alone && !pull ? .92 : mix(.76, .55, Math.min(1, e * 3))) * (U.sim.value == 1 ? .15 : 1);
+      p.g.position.y = p.y + (p.slot * GAP - (p.y - TOP / 2)) * e; p.op.value = k * (paste && !solo ? Math.min(1, e * 4) : 1); const alone = solo == p.l; p.back.visible = alone || (cu && pull); p.backOp.value = alone ? 1 : k * Math.min(.62, e * 3); p.rim.visible = pull || alone; p.rim.material.opacity = (alone ? .5 : .22) * (alone ? 1 : k) * (alone && !pull ? 1 : Math.min(1, e * 5)); if (p.film) p.film.value = k * (alone && !pull ? .92 : mix(.76, .55, Math.min(1, e * 3)));
     }
     const whole = !solo && now.open < .02 || (!solo && !pull); body.visible = !solo && !pull; const fadeP = now.fade.parts ?? 1; lift.visible = fadeP > .5; lift.position.y = 6.1 * GAP * e; wall.span.value.set(pull ? plates['B.Cu'].g.position.y : 0, pull ? plates['F.Cu'].g.position.y : TOP); holes.visible = !solo || pull; wall.op.value = pull ? (solo ? .12 : .5) : 1;
-    if (trace) settleX(trace.m); U.shadeOn.value = shadeReady * (1 - Math.min(1, e * 6)) * (solo ? 0 : 1); const low = Math.min(...Object.values(plates).map(p => p.g.position.y)); grid.position.y = Math.min(-16, low - 14); if (fog) fog.visible = U.sim.value == 3 && !solo && !pull;
+    if (trace) settleX(trace.m); U.shadeOn.value = shadeReady * (1 - Math.min(1, e * 6)) * (solo ? 0 : 1); const low = Math.min(...Object.values(plates).map(p => p.g.position.y)); grid.position.y = Math.min(-16, low - 14);
   }
 
   // ---- sims ----
-  let fog = null, vox = null, field = null;
-  function sim(k, x) {   // circuit: a colour for each net. heat: two faces and the parts. magnetic, electric: a volume
-    const n = { circuit: 1, heat: 2, magnetic: 3, electric: 3 }[k] ?? 0, was = U.sim.value; if (n && sim.k != k) { U.ramp.value.dispose(); U.ramp.value = rampTex(k); if (fog) fog.u.ramp.value = U.ramp.value } sim.k = k; U.sim.value = n;
-    if (n == 2) { for (const [t, a] of [['heat1', x.top], ['heat0', x.bottom]]) { U[t].value.dispose(); U[t].value = faceTex(a, x.nx, x.ny) } parts.warm(i => x.part(D.parts[i][0])) }
-    if (n == 3) { if (!fog) { fog = volume(D); S.add(fog); fog.u.ramp.value = U.ramp.value } if (x.vol) { vox = x.vox; field = x.vol; fog.fill(x.vol, vox, root.position, x.levels) } fog.u.cutY.value = x.cut == null ? -99 : TOP + x.cut }
-    parts.glass(n == 1); if (marks) marks.visible = !n; lay(); draw(); return was != n }
-  const volts = f => { const a = U.netv.value.image.data; for (let i = 1; i < D.nets.length; i++) { const v = f(i); a[i * 4 + 1] = v == null ? 0 : 255; a[i * 4] = (v ?? 0) * 255 } U.netv.value.needsUpdate = true; draw() };
+  function sim(k, x) {   // both faces of the board and every part, coloured by one number
+    U.sim.value = +!!k; if (k) { if (sim.k != k) { U.ramp.value.dispose(); U.ramp.value = rampTex(k) } for (const [t, a] of [['heat1', x.top], ['heat0', x.bottom]]) { U[t].value.dispose(); U[t].value = faceTex(a, x.nx, x.ny) } parts.warm(i => x.part(D.parts[i][0])) }
+    sim.k = k; if (marks) marks.visible = !k; draw() }
   function probe(x, y, h = TOP) { ray.setFromCamera(m2.set(x / W * 2 - 1, 1 - y / H * 2), cam); const o = ray.ray.origin, r = ray.ray.direction, t = (h - o.y) / r.y; return t > 0 ? [o.x + r.x * t + D.w / 2, o.z + r.z * t + D.h / 2, r.y < 0] : null }   // where the pointer meets a height, in mm from the board's corner
-  function fieldAt(x, y, h) { const i = (x + D.e[0] - vox.x0) / vox.d - .5, j = (y + D.e[1] - vox.y0) / vox.d - .5, k = (h - vox.z0) / vox.d - .5, a = [i, j, k].map(Math.floor), f = [i - a[0], j - a[1], k - a[2]], g = (p, q, r) => field[(Math.min(vox.nz - 1, Math.max(0, r)) * vox.ny + q) * vox.nx + p] ?? 0; if (i < 0 || j < 0 || i >= vox.nx - 1 || j >= vox.ny - 1) return null; let s = 0; for (let c = 0; c < 8; c++) { const u = [c & 1, c >> 1 & 1, c >> 2]; s += g(a[0] + u[0], a[1] + u[1], a[2] + u[2]) * u.reduce((w, b, n) => w * (b ? f[n] : 1 - f[n]), 1) } return s / 255 }
   let shadeReady = 0, baked = false, sel = null, hov = null, trace = null;
 
   // ---- camera: angles, a target, and how much of the board to show ----
   const deg = Math.PI / 180, sph = new THREE.Spherical(), v = new THREE.Vector3(); let inset = { l: 0, r: 0, t: 0, b: 0 }, W = 1, H = 1;
   const hull = []; for (const p of D.parts) for (const i of [4, 6]) for (const j of [5, 7]) for (const k of [8, 9]) hull.push([p[i] + root.position.x, p[k], p[j] + root.position.z]);
-  const corners = () => { const x = D.w / 2, z = D.h / 2, e = st.open > .01 ? st.open : 0, a = []; for (const i of [-x, x]) for (const k of [-z, z]) a.push([i, e ? -3.7 * GAP * e : 0, k], [i, e ? 4.6 * GAP * e : TOP, k]); if (U.sim.value == 3 && vox && !e && !st.layer) for (const i of [0, 1]) for (const j of [0, 1]) a.push([vox.x0 + 6 + i * (vox.nx * vox.d - 12) + root.position.x, TOP + 10, vox.y0 + 6 + j * (vox.ny * vox.d - 12) + root.position.z]); if (!st.layer) for (const p of hull) a.push([p[0], p[1] + 6.1 * GAP * e, p[2]]); return a };
+  const corners = () => { const x = D.w / 2, z = D.h / 2, e = st.open > .01 ? st.open : 0, a = []; for (const i of [-x, x]) for (const k of [-z, z]) a.push([i, e ? -3.7 * GAP * e : 0, k], [i, e ? 4.6 * GAP * e : TOP, k]); if (!st.layer) for (const p of hull) a.push([p[0], p[1] + 6.1 * GAP * e, p[2]]); return a };
   function fit(theta, phi, fov, pts = corners(), pad = 1.07) {    // the closest camera that still shows every point
     const f = new THREE.Vector3().setFromSphericalCoords(1, Math.max(phi, 1e-4), theta), rt = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), f).normalize(), up = new THREE.Vector3().crossVectors(f, rt), t = Math.tan(fov * deg / 2), ex = st.open > .01 && W >= 340 && pts.length > 60 ? 118 : 0, w = Math.max(80, W - inset.l - inset.r - ex) / H, ey = ex && W < H * 1.4 && W < 900 ? 34 : 0, h = Math.max(80, H - inset.t - inset.b - ey) / H; let lo = [1e9, 1e9], hi = [-1e9, -1e9];
     const P = pts.map(p => { v.set(...p); return [v.dot(rt), v.dot(up), v.dot(f)] }); for (const p of P) { lo = [Math.min(lo[0], p[0]), Math.min(lo[1], p[1])]; hi = [Math.max(hi[0], p[0]), Math.max(hi[1], p[1])] } let cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, d = 0; for (let i = 0; i < 6; i++) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; d = 0; for (const p of P) d = Math.max(d, Math.abs(p[0] - cx) * pad / (t * w) + p[2], Math.abs(p[1] - cy) * pad / (t * h) + p[2]); for (const p of P) { const q = 1 / (d - p[2]); x0 = Math.min(x0, (p[0] - cx) * q); x1 = Math.max(x1, (p[0] - cx) * q); y0 = Math.min(y0, (p[1] - cy) * q); y1 = Math.max(y1, (p[1] - cy) * q) } cx += (x0 + x1) / 2 * d; cy += (y0 + y1) / 2 * d }
@@ -132,7 +127,7 @@ export function boardView(host, D, on) {
   const labels = () => { if (now.open < .2 || W < 340) return []; const q = new THREE.Vector3(), t = where().theta, c = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([i, j]) => [i * D.w / 2, j * D.h / 2]).sort((a, b) => b[0] * Math.cos(t) - b[1] * Math.sin(t) - a[0] * Math.cos(t) + a[1] * Math.sin(t))[0]; return Object.values(plates).map(p => { v.set(c[0], p.g.position.y, c[1]); v.project(cam); return { l: p.l, x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H, on: visible(p.l) } }) };
 
   order(); lay(); size();
-  return { idle: () => !due && !rest && !motion.length && !flight && (off || baked), draw, paint, st, now, fly, home, mode, show, open, glow, pick, goto, labels, addMarks, sim, volts, probe, fieldAt, busy: () => !!flight || motion.length > 0, R, S, cam, ctl, plates, size,
+  return { idle: () => !due && !rest && !motion.length && !flight && (off || baked), draw, paint, st, now, fly, home, mode, show, open, glow, pick, goto, labels, addMarks, sim, probe, busy: () => !!flight || motion.length > 0, R, S, cam, ctl, plates, size,
     pause(p) { off = p; if (!p) { size(); draw() } }, flip() { st.back = !st.back; home() }, spread(v) { st.spread = v; now.open = st.open = v; lay(); draw() },
     ready: () => R.compileAsync(S, cam).catch(() => { }),
     start() { shown = true; if (!calm && st.mode != 'explode') { st.open = 0; const c = fit(...aim()); setCam({ ...c, theta: c.theta - .55, phi: c.phi + .22, d: c.d * 1.5 }); open(0, 1500); if (aimed) { aimed(1700) } else fly(c, 1700) } aimed = null; requestAnimationFrame(() => bakeShade(R, D, parts, () => { baked = true; animate(500, t => { shadeReady = t; lay() }) })) },

@@ -1,14 +1,14 @@
-# The magnetic field around the board, in 3D, from the changing currents in the circuit sim.   magnetic.py repo geometry.json net.xml circuit_dir out.npz
+# What the board radiates, 30 to 500 MHz, from the changing currents in the circuit sim.   emi.py repo geometry.json net.xml circuit_dir out.npz
 # Traces, vias and part leads carry the simulated currents along their real routes. The current that flows back in the copper planes is solved for:
-# it settles where the magnetic energy is lowest, which is what copper does above about 1 MHz. Fields then follow from Biot-Savart. The board is far
-# smaller than a wavelength (13 m at the fastest edges), so no radiation is needed.
-import sys,os,re,json,time,collections,numpy as np,scipy.sparse as sp,scipy.sparse.linalg as sl,scipy.fft as fft,scipy.spatial as spatial,numba as nb,concurrent.futures as cf
+# it settles where the magnetic energy is lowest, which is what copper does above about 1 MHz. Close to the board the field follows from Biot-Savart.
+# At the test distance it is the sum of the waves from every piece of current, in the loudest direction, doubled for the reflection off the test site's floor.
+import sys,os,re,glob,json,time,collections,numpy as np,scipy.sparse as sp,scipy.sparse.linalg as sl,scipy.fft as fft,scipy.spatial as spatial,numba as nb,concurrent.futures as cf
 from copper import Board
-from groups import Groups
+import xml.etree.ElementTree as ET
 repo,geo,netfile,runs,out=sys.argv[1:6]; S=json.load(open(repo+'/source/sims/setup.json')); H=float(os.environ.get('CELL',.5))
 B=Board(geo); k=round(H/B.res); nx,ny=B.nx//k,B.ny//k; nl=len(B.layers); Z=[B.z[l] for l in B.layers]; RHO=1.72e-5                       # ohm mm
-VOX=Groups.vox(None,B)
-vx=VOX['x0']+(np.arange(VOX['nx'])+.5)*VOX['d']; vy=VOX['y0']+(np.arange(VOX['ny'])+.5)*VOX['d']; vz=VOX['z0']+(np.arange(VOX['nz'])+.5)*VOX['d']
+NEAR=2.; BANDS=np.geomspace(30e6,500e6,9); DIST=S.get('emi',{}).get('distance_m',3); GND=S.get('ground','GND')
+vx=B.x0+np.arange(int(B.w))+.5; vy=B.y0+np.arange(int(B.h))+.5; vz=np.array([B.top+NEAR,-NEAR])                          # 1 mm squares, just above and just below the board
 
 # ---- plane copper as square cells, each owned by one net ----
 lab=np.zeros((nl,ny,nx),int)
@@ -78,7 +78,7 @@ for n,need in padded.items():
         else: fl.append((min(x,y),max(x,y)-n0))
         gaps.append((float(best[t]),n)); g_=c[t]; new=np.where(c==g_)[0]; out_[new]=False; need=need-{g_}
 gaps.sort(reverse=True)
-nn=len(pos); pos=np.array(pos); a=np.array([(p,q) for p,q,_,_ in br]); r=np.array([x[2] for x in br])
+nn=len(pos); pos=np.array(pos); MID=np.c_[B.x0+(cx+.5)*H,B.y0+(cy+.5)*H,np.array(Z)[cl]]; a=np.array([(p,q) for p,q,_,_ in br]); r=np.array([x[2] for x in br])
 exi=np.argwhere(ex); eyi=np.argwhere(ey); xa=cid[exi[:,0],exi[:,1],exi[:,2]]; xb=cid[exi[:,0],exi[:,1],exi[:,2]+1]; ya=cid[eyi[:,0],eyi[:,1],eyi[:,2]]; yb=cid[eyi[:,0],eyi[:,1]+1,eyi[:,2]]
 fl=np.array(fl); I=np.r_[a[:,0],fl[:,0],nn+xa,nn+ya]; J=np.r_[a[:,1],nn+fl[:,1],nn+xb,nn+yb]; g=1/np.r_[r,np.full(len(fl),1e-6),np.full(len(xa)+len(ya),RHO/.035)]; ntot=nn+nc; nb_,nf,nX,nY=len(a),len(fl),len(xa),len(ya)
 D=sp.coo_matrix((np.r_[np.ones(len(I)),-np.ones(len(I))],(np.r_[I,J],np.tile(np.arange(len(I)),2))),(ntot,len(I))).tocsr(); lap=(D@sp.diags(g)@D.T).tocsc()
@@ -152,55 +152,86 @@ def sheet_b(cx,cy):                                         # field of the plane
         for i,A in enumerate((X,Y,W)): o[i,k]=fft.irfft2(A,(PY,PX))[(oy%PY)[:,None],(ox%PX)[None]]
     return o
 
-# ---- one source at a time ----
-GR=Groups(S,netfile,runs); pins,onnet=GR.pins,GR.onnet
-def patterns(tag,parts):                                    # the group's changing pin currents, as a few independent patterns
-    d=np.load(f'{runs}/{tag}.npz'); idx=[i for i,p in enumerate(d['pins']) if p.split('.')[0] in parts]; names=[str(d['pins'][i]) for i in idx]
-    if not idx: return names,[]                                 # nothing here changes: no field
-    A=d['I'][idx].astype(float); A-=A.mean(1,keepdims=True); U,s,_=np.linalg.svd(A,full_matrices=False); s/=np.sqrt(A.shape[1]); e=np.cumsum(s**2)/max((s**2).sum(),1e-30); m=int(np.searchsorted(e,.997))+1; return names,[U[:,i]*s[i] for i in range(min(m,6))]
-LU=None
-def solve(names,cur,parts):
-    q=np.zeros(ntot); lead=[]; byp=collections.defaultdict(list); tot=collections.defaultdict(float); lost=0
+# ---- one pattern of pin currents at a time ----
+pins=collections.defaultdict(dict); onnet=collections.defaultdict(list)
+for n in ET.parse(netfile).getroot().find('nets'):
+    for p in n: pins[p.get('ref')][p.get('pin')]=n.get('name'); onnet[n.get('name')].append((p.get('ref'),p.get('pin')))
+def solve(names,cur,dry=False):
+    q=np.zeros(ntot); byp=collections.defaultdict(lambda:collections.defaultdict(float)); tot=collections.defaultdict(float); known=set(names)
     for n,c in zip(names,cur):
-        if n not in pads: continue
-        ref,p=n.split('.',1); byp[ref].append((n,c)); tot[pins[ref][p]]+=c
-        for i in pads[n]: q[i]+=c*-1/len(pads[n])                                                              # current into the part leaves the copper
-    for n,c in tot.items():                                 # what the rest of the net must supply: the connector or outside chip, else its other capacitors
-        o=[(r_,p) for r_,p in onnet[n] if r_ not in parts and f'{r_}.{p}' in pads]; e=[x for x in o if x[0][0]=='J' and n!=GR.gnd] or [x for x in o if x[0][0]=='U' and len(o)<=2] or [x for x in o if x[0][0]=='C'] or o
-        if not e: continue
-        for r_,p in e:
-            K=pads[f'{r_}.{p}']; byp[r_].append((f'{r_}.{p}',-c/len(e)))
-            for i in K: q[i]+=c/len(e)/len(K)
-    s=np.bincount(comp,q,ncomp); cnt=np.bincount(comp,minlength=ncomp); lost=abs(s).sum(); q-=(s/cnt)[comp]                                            # anything unbalanced (should be nothing)
+        if n in pads: ref,p=n.split('.',1); byp[ref][n]+=c; tot[pins[ref][p]]+=c
+    for n,c in tot.items():                                 # what is not simulated must supply the rest of each net: a connector, or the chip on the other end
+        if n==GND or not abs(c)>1e-9: continue
+        o=[(r_,p) for r_,p in onnet[n] if f'{r_}.{p}' not in known and f'{r_}.{p}' in pads]; e=[x for x in o if x[0][0]=='J'] or [x for x in o if x[0][0]=='U'] or o
+        for r_,p in e: byp[r_][f'{r_}.{p}']-=c/len(e)
+    for ref,L in byp.items():                               # what goes into a part comes out again: through its ground pins if it does not add up
+        g_=[f'{ref}.{p}' for p,n in pins[ref].items() if n==GND and f'{ref}.{p}' in pads]; m=sum(L.values())
+        for k_ in g_: L[k_]-=m/len(g_)
+        for n,c in L.items():
+            for i in pads[n]: q[i]-=c/len(pads[n])          # current into the part leaves the copper
+    s_=np.bincount(comp,q,ncomp); cnt=np.bincount(comp,minlength=ncomp); lost=abs(s_).sum(); q-=(s_/cnt)[comp]                                            # anything unbalanced (should be next to nothing)
+    if dry: return lost,{n:float(q0) for n,q0 in tot.items() if n!=GND and abs(q0)>1e-3 and not any(f'{r_}.{p}' not in known for r_,p in onnet[n])}
     v=LU.solve(q); i_=g*(v[I]-v[J])
-    ib=i_[:nb_]; ka=np.r_[i_[nb_+nf:nb_+nf+nX],i_[nb_+nf+nX:]]
-    P=[];Q=[];C=[]
-    for (p,q_),c in zip(a,ib):
-        if abs(c)>1e-4*np.abs(cur).max() and np.abs(pos[p]-pos[q_]).max()>1e-4: P.append(pos[p]);Q.append(pos[q_]);C.append(c)
+    ib=i_[:nb_]; ka=np.r_[i_[nb_+nf:nb_+nf+nX],i_[nb_+nf+nX:]]; ok=(np.abs(ib)>1e-9)&(np.abs(pos[a[:,0]]-pos[a[:,1]]).max(1)>1e-4); P=[pos[a[ok,0]],pos[fl[:,0]]];Q=[pos[a[ok,1]],MID[fl[:,1]]];C=[ib[ok],i_[nb_:nb_+nf]]                       # the last ones step from a track or pad to the middle of its plane cell: without them the loops are not closed, and that would radiate
     for ref,L in byp.items():                               # through each part: lead up, across, and down
-        ps=[(pos[pads[n]].mean(0),c) for n,c in L]; m=sum(abs(c) for _,c in ps)
+        ps=[(pos[pads[n]].mean(0),c) for n,c in L.items()]; m=sum(abs(c) for _,c in ps)
         if m<1e-7: continue
-        up=-1 if B.g['parts'][ref]['side'] else 1; mid=np.mean([p for p,_ in ps],0); mid[2]+=up*.8
+        up=-1 if B.g['parts'][ref]['side'] else 1; X=np.array([p for p,_ in ps]); X[:,2]+=up*.8
+        if np.ptp(X[:,:2],0).max()>15:                      # a connector: each current crosses to its nearest neighbours, as wires in one cable do. In a chip they meet in the middle
+            t_=sp.csgraph.minimum_spanning_tree(np.hypot(*(X[:,None,:2]-X[None,:,:2]).transpose(2,0,1))+1e-3).tocoo(); order,par=sp.csgraph.breadth_first_order((t_+t_.T).tocsr(),0,directed=False); left=np.array([c for _,c in ps])
+            for n_ in order[:0:-1]: P.append([X[n_]]);Q.append([X[par[n_]]]);C.append([left[n_]]); left[par[n_]]+=left[n_]
+            P.append(X-[0,0,up*.8]);Q.append(X);C.append(np.array([c for _,c in ps])); continue
+        mid=np.mean([p for p,_ in ps],0); mid[2]+=up*.8
         for p,c in ps:
-            if abs(c)>1e-7 and np.hypot(*(p-mid)[:2])>.05: t=p.copy(); t[2]+=up*.8; P+=[p,t];Q+=[t,mid];C+=[c,c]
-    P,Q,C=np.array(P).reshape(-1,3),np.array(Q).reshape(-1,3),np.array(C)
+            if abs(c)>1e-9 and np.hypot(*(p-mid)[:2])>.05: t=p.copy(); t[2]+=up*.8; P.append([p,t]);Q.append([t,mid]);C.append([c,c])
+    P,Q,C=np.concatenate(P),np.concatenate(Q),np.concatenate(C); k_=(np.abs(C)>1e-9)&(np.abs(P-Q).max(1)>1e-3); P,Q,C=P[k_],Q[k_],C[k_]
     af=np.r_[seg_pot(P,Q,C,EX,0,.02),seg_pot(P,Q,C,EY,1,.02)]
     proj=lambda x:x-Ds.T@LUs.solve(Ds@x); L_=lambda x:np.concatenate(pot(x[:nX],x[nX:]))
     rhs=-proj(L_(ka)+af); x=np.zeros_like(rhs); r_=rhs; p=r_.copy(); rr=r_@r_; r0=rr; it=0
     while it<200 and rr>1e-6*r0 and r0>0:
         Ap=proj(L_(p)); al=rr/(p@Ap); x+=al*p; r_=r_-al*Ap; n2=r_@r_; p=r_+n2/rr*p; rr=n2; it+=1
-    kk=ka+x; Bf=seg_b(P,Q,C,vx,vy,vz)+sheet_b(kk[:nX],kk[nX:]); return Bf,it,lost,(P,Q,C,kk)
-def job(j):
-    name,tag,parts=j; names,pat=patterns(tag,parts); s=np.zeros((len(vz),len(vy),len(vx))); its=[]; lost=0
-    for c in pat: b,it,l,_=solve(names,c,parts); s=s+(b**2).sum(0); its.append(it); lost+=l
-    return name,np.sqrt(s).astype(np.float32),its,lost,float(np.sqrt(sum((c**2).sum() for c in pat)))
+    kk=ka+x; open_=np.linalg.norm(((Q-P)*C[:,None]).sum(0)+[kk[:nX].sum()*H,kk[nX:].sum()*H,0]); Bf=seg_b(P,Q,C,vx,vy,vz)+sheet_b(kk[:nX],kk[nX:]); return Bf,far(P,Q,C,kk),it,max(lost,open_/B.w)
+
+# ---- far away: the waves from every piece of current add up, each with its own delay ----
+FN=np.geomspace(29e6,505e6,16); ND=120; _i=np.arange(ND)+.5; _c=1-2*_i/ND; _p=np.pi*(1+5**.5)*_i; _s=np.sqrt(1-_c**2); RH=np.c_[_s*np.cos(_p),_s*np.sin(_p),_c]; TH=np.c_[_c*np.cos(_p),_c*np.sin(_p),-_s]; PH=np.c_[-np.sin(_p),np.cos(_p),0*_p]
+def far(P,Q,C,kk):                                          # uV/m at the test distance per amp of this pattern: frequency, direction, polarisation
+    m=np.concatenate([(P+Q)/2,EX,EY]).astype(np.float32); M=np.zeros((len(m),3),np.float32); M[:len(P)]=(Q-P)*C[:,None]; M[len(P):len(P)+nX,0]=kk[:nX]*H; M[len(P)+nX:,1]=kk[nX:]*H; k_=np.abs(M).max(1)>1e-7*np.abs(M).max(); m,M=m[k_]-[B.x0+B.w/2,B.y0+B.h/2,0],M[k_]*1e-3; d=(m@RH.T*1e-3).astype(np.float32); o=np.zeros((len(FN),ND,2),complex); mt,mp=M@TH.T.astype(np.float32),M@PH.T.astype(np.float32)
+    for i,f_ in enumerate(FN): w=2*np.pi*f_/2.998e8; c_,s_=np.cos(w*d),np.sin(w*d); o[i]=2*1e6*376.7*w/(4*np.pi*DIST)*np.c_[(mt*c_).sum(0)+1j*(mt*s_).sum(0),(mp*c_).sum(0)+1j*(mp*s_).sum(0)]
+    return o
+def at_line(Nf,f_):                                         # between the solved frequencies: divide out f squared, then straight lines
+    y=Nf/FN.reshape(-1,*[1]*(Nf.ndim-1))**2; i=np.clip(np.searchsorted(FN,f_)-1,0,len(FN)-2); w=(f_-FN[i])/(FN[i+1]-FN[i]); w=w.reshape(-1,*[1]*(Nf.ndim-1)); return (y[i]*(1-w)+y[i+1]*w)*f_.reshape(w.shape)**2
+
+# ---- every setting is a mix of a few shared patterns ----
+def patterns(files,tol):
+    D={os.path.basename(f)[:-4]:np.load(f) for f in files}; F=next(iter(D.values()))['f']; names=sorted({str(p) for d in D.values() for p in d['pins']}); ix={p:i for i,p in enumerate(names)}; A={}; bn=np.clip(np.searchsorted(BANDS,F,'right')-1,0,len(BANDS)-2)
+    for k_,d in D.items(): x=np.zeros((len(names),len(F)),np.complex64); x[[ix[str(p)] for p in d['pins']]]=d['I']; A[k_]=x
+    G=0; E_={k_:np.array([(abs(x[:,bn==b])**2).sum() for b in range(len(BANDS)-1)]) for k_,x in A.items()}
+    for k_,x in A.items():
+        y=x/np.sqrt(E_[k_][bn]+1e-30); G=G+(y.real@y.real.T+y.imag@y.imag.T)
+    w,U=np.linalg.eigh(G.astype(float)); U=U[:,::-1]; m=8
+    while True:                                             # enough patterns that no band of any setting misses more than tol of its current
+        worst=max(max(1-(abs(U[:,:m].T@x[:,bn==b])**2).sum()/max(E_[k_][b],1e-30) for b in range(len(BANDS)-1)) for k_,x in A.items())
+        if worst<tol**2 or m>=160 or m>=U.shape[1]: break
+        m+=8
+    U=U[:,:m]; return names,U,{k_:U.T@x for k_,x in A.items()},F,bn,np.sqrt(max(worst,0))
 def prepare():
     global LU,LUs,KB
     KB=kernels()
     LU=sl.splu((lap+sp.identity(ntot)*1e-9).tocsc(),permc_spec='MMD_AT_PLUS_A',options=dict(SymmetricMode=True)); LUs=sl.splu((Ds@Ds.T+sp.identity(nc)*1e-9).tocsc(),permc_spec='MMD_AT_PLUS_A',options=dict(SymmetricMode=True))
+def mix(c,Bp,Np,F,bn):                                      # one setting: uV/m at every line, and the near field of every band, dBuA/m
+    lev=np.zeros(len(F)); near=np.zeros((len(BANDS)-1,)+Bp.shape[2:],np.float32)
+    for i in range(0,len(F),256): n_=at_line(Np,F[i:i+256]); lev[i:i+256]=abs(np.einsum('fdqp,pf->fdq',n_,c[:,i:i+256],optimize=True)).max((1,2))
+    for b in range(len(near)):
+        x=c[:,bn==b]; w,U=np.linalg.eigh((x@x.conj().T).real.astype(float)); k_=w>w.max()*1e-7; Y=np.tensordot((U[:,k_]*np.sqrt(w[k_])).T.astype(np.float32),Bp,1); near[b]=20*np.log10(np.sqrt((Y**2).sum((0,1)))*.7958e6+1e-3)
+    return lev,near
 if __name__=='__main__':
-    t=time.time(); prepare(); print(f'{nb_} track and via pieces, {nc} plane cells, {ncomp} separate conductors, {len(gaps)} gaps bridged (widest {gaps[0][0] if gaps else 0:.1f} mm), ready in {time.time()-t:.1f} s',flush=True); 
-    R={}
-    with cf.ThreadPoolExecutor(int(os.environ.get('JOBS',16))) as e:
-        for n,b,its,lost,amp in e.map(job,GR.jobs()): R[n]=b; print(f'{n:16} peak {b.max():8.3f} uT, 10 mm above {b[np.argmin(abs(vz-B.top-10))].max():.4f} uT, steps {its}, unbalanced {lost:.2e} of {amp:.3f} A, {time.time()-t:.0f} s',flush=True)
-    np.savez_compressed(out,vox=json.dumps(VOX),**R)
+    t=time.time(); names,U,C_,F,bn,miss=patterns(sorted(glob.glob(runs+'/*.npz')),float(os.environ.get('TOL',.05))); print(f'{len(C_)} settings are mixes of {U.shape[1]} patterns, at most {miss*100:.1f}% of the current missed, {time.time()-t:.0f} s',flush=True)
+    prepare(); print(f'{nb_} track and via pieces, {nc} plane cells, {ncomp} separate conductors, {len(gaps)} gaps bridged (widest {gaps[0][0] if gaps else 0:.1f} mm), {time.time()-t:.0f} s',flush=True)
+    with cf.ThreadPoolExecutor(int(os.environ.get('JOBS',16))) as e: R=list(e.map(lambda i:solve(names,U[:,i]),range(U.shape[1])))
+    print(f'solved: {max(x[2] for x in R)} steps at most, {max(x[3] for x in R):.1e} A of 1 A unbalanced or not returning at most, {time.time()-t:.0f} s',flush=True)
+    if max(x[3] for x in R)>.05: print('WARNING: the currents do not balance, so do not use these EMI results. A chip that needs a model in parts.lib is probably missing.',flush=True)
+    Bp=np.stack([x[0] for x in R]).astype(np.float32); Np=np.stack([x[1] for x in R],-1); lim=np.zeros(len(F))
+    for lo,hi,v in S.get('emi',{}).get('limit',{}).get('steps',[[30,88,40],[88,216,43.5],[216,960,46]]): lim[(F>=lo*1e6)&(F<hi*1e6)]=v
+    o={}
+    for k_,c in C_.items(): lev,near=mix(c,Bp,Np,F,bn); o[k_+':level']=lev.astype(np.float32); o[k_+':near']=near; d=20*np.log10(lev+1e-9)-lim; i=int(d.argmax()); print(f'{k_:9} loudest {d[i]+lim[i]:5.1f} dBuV/m at {F[i]/1e6:5.1f} MHz, {-d[i]:4.1f} dB under the limit; near field {near.max((1,2,3)).round().astype(int)} dBuA/m',flush=True)
+    np.savez(out,f=F,limit=lim,bands=BANDS,near_mm=NEAR,**o); print(f'{time.time()-t:.0f} s')

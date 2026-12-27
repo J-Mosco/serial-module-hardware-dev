@@ -15,7 +15,7 @@ outputs/                everything else is made by the tools
 
 ```
 python outputs.py path/to/repo    gerbers, schematic, 3D model, assembly files
-sims/run.sh path/to/repo          solves the sims, about 20 minutes for the serial module
+sims/run.sh path/to/repo          solves the sims, about 30 minutes for the serial module
 ./build.sh path/to/repo           the 3D view
 ```
 
@@ -24,8 +24,8 @@ Run `build.sh` once before the first `sims/run.sh`, and again after it. `PAGE_ON
 ## Add a board
 
 1. Make a repo with the layout above. Only `name`, `what`, `repo` and `view` are needed in `board.json`. Leave out `source/sims` if there are no sims.
-2. In `setup.json`, name the two controls: `count` (how many are in use) and `type` (what kind). Say which nets each one drives and what is plugged in. The serial module's file is a full example.
+2. In `setup.json`, name the two controls: `count` (how many are in use) and `type` (what kind). Say which nets each one drives and what is plugged in. `heat.max_temp` is what each part can take, and `emi.sources` is how fast each supply switches, in MHz. The serial module's file is a full example.
 3. In `parts.lib`, add one model per chip. Its name is the chip's KiCad value and its pins are the KiCad pin numbers. Resistors, capacitors and coils need nothing.
 4. Run the three commands.
 
-`python sims/check.py` compares the field solvers with hand calculations.
+`python sims/check.py` compares the EMI solver with hand calculations.
