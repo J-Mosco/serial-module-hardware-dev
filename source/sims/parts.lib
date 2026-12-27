@@ -6,8 +6,8 @@
 * output that drives s*vcc through r ohms while en=1, and draws from vcc only what it sources
 .subckt stage s en out vcc gnd r=15
 Bi i 0 V=V(en)*(V(s)*V(vcc,gnd)-V(out,gnd))/{r}
-Bh vcc out I=0.5*(V(i)+sqrt(V(i)*V(i)+1e-8*V(en)+1e-14))
-Bl out gnd I=0.5*(sqrt(V(i)*V(i)+1e-8*V(en)+1e-14)-V(i))
+Bh vcc out I=0.5*(V(i)+sqrt(V(i)*V(i)+1e-8*abs(V(en))+1e-14))
+Bl out gnd I=0.5*(sqrt(V(i)*V(i)+1e-8*abs(V(en))+1e-14)-V(i))
 .ends
 * two-pole edge with a 10-90% time of 3.36*tau, then a delay
 .subckt edge in out tau=3n td=1n

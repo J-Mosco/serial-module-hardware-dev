@@ -44,6 +44,6 @@
     "max_temp": { "*": 85, "R": 155, "L": 125, "D": 125, "LMR51420YFDDCR": 150, "THVD1420D": 125, "TPS274160BRLHR": 125, "74LVC1G3157": 125, ".1uf": 125, "10uF": 125, "22nf": 125, "10nf": 125, "22-23C": 85 } },
 
   "emi": { "distance_m": 3,
-    "limit": { "name": "FCC limit, home use", "source": "https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-B/section-15.109", "steps": [[30, 88, 40], [88, 216, 43.5], [216, 960, 46]] },
+    "limit": { "name": "FCC limit, home use", "source": "https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-B/section-15.109", "steps": [[30, 88, 40], [88, 216, 43.5], [216, 960, 46], [960, 6000, 54]], "test_to": 1000 },
     "sources": { "5 V supplies": 1.1 }, "others": "Encoder signals" }
 }
