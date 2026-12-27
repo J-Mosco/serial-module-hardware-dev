@@ -28,9 +28,10 @@ Plug-in card with 8 encoder ports for the [open source robot controller](https:/
 
 ## Simulations
 
-| [Circuit](https://j-mosco.github.io/serial-module-hardware-dev/#sim=circuit&n=8&type=biss) | [Heat](https://j-mosco.github.io/serial-module-hardware-dev/#sim=heat&n=8&type=biss) | [Field](https://j-mosco.github.io/serial-module-hardware-dev/#sim=magnetic&n=8&type=biss) |
-|---|---|---|
-| [![Voltages on the copper](outputs/sims/circuit.png)](https://j-mosco.github.io/serial-module-hardware-dev/#sim=circuit&n=8&type=biss) | [![Temperatures](outputs/sims/heat.png)](https://j-mosco.github.io/serial-module-hardware-dev/#sim=heat&n=8&type=biss) | [![Magnetic field](outputs/sims/magnetic.png)](https://j-mosco.github.io/serial-module-hardware-dev/#sim=magnetic&n=8&type=biss) |
+| [Heat](https://j-mosco.github.io/serial-module-hardware-dev/#sim=heat&n=8&type=biss) | [EMI](https://j-mosco.github.io/serial-module-hardware-dev/#sim=emi&n=8&type=biss) |
+|---|---|
+| [![Temperatures](outputs/sims/heat.png)](https://j-mosco.github.io/serial-module-hardware-dev/#sim=heat&n=8&type=biss) | [![Where the noise comes from](outputs/sims/emi.png)](https://j-mosco.github.io/serial-module-hardware-dev/#sim=emi&n=8&type=biss) |
+| How hot each part gets, and how warm the room can be | How much radio noise it makes, at which frequency, and from where |
 
 Every board uses this same layout. The [tools](https://github.com/J-Mosco/serial-module-hardware-dev/tree/gh-pages/tools) rebuild `outputs` and the 3D view from `source`.
 

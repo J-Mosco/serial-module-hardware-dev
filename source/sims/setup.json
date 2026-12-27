@@ -24,11 +24,9 @@
   } },
 
   "circuit": {
-    "cycle_ns": 909.0909,
+    "window_ns": 9090.909,
     "supplies": { "+24V": 24, "+5V": 5, "+3.3V": 3.3 },
     "guess": { "+5V_LOGIC": 5.1, "+5V_PORT": 5.4 },
-    "watch": { "Logic supply": "+5V_LOGIC", "Port supply": "+5V_PORT", "Power at port 1": "PORT_1+",
-      "Port 1, pair 1": ["PORT_1_DATA_1+", "PORT_1_DATA_1-"], "Port 1, pair 2": ["PORT_1_DATA_2+", "PORT_1_DATA_2-"] },
     "always": { "LOGIC_5V_POWER_EN": 3.3 },
     "lists": {
       "24V": ["VH_BANK_1_EN4", "VH_BANK_1_EN1", "VH_BANK_1_EN3", "VH_BANK_1_EN2", "VH_BANK_2_EN2", "VH_BANK_2_EN3", "VH_BANK_2_EN1", "VH_BANK_2_EN4"],
@@ -41,7 +39,11 @@
       "2": { "PORT_{n}_2BIAS+_OE_N": 0, "PORT_{n}_2BIAS-_OE_N": 0, "PORT_{n}_2BIAS+_DATA": 3.3, "PORT_{n}_2BIAS-_DATA": 0 } }
   },
 
-  "heat": { "air": 25, "junction_to_board": { "THVD1420D": 22, "TPS274160BRLHR": 1.5, "LMR51420YFDDCR": 23, "SN74LVC1T45DCK": 72, "74ACT125": 105, "STM32F411RETx": 25, "LCMXO2-640HC-4TG100I": 25, "J": 5, "L": 10, "D": 25, "R": 35 } },
+  "heat": { "air": 25,
+    "junction_to_board": { "THVD1420D": 22, "TPS274160BRLHR": 1.5, "LMR51420YFDDCR": 23, "SN74LVC1T45DCK": 72, "74ACT125": 105, "STM32F411RETx": 25, "LCMXO2-640HC-4TG100I": 25, "J": 5, "L": 10, "D": 25, "R": 35 },
+    "max_temp": { "*": 85, "R": 155, "L": 125, "D": 125, "LMR51420YFDDCR": 150, "THVD1420D": 125, "TPS274160BRLHR": 125, "74LVC1G3157": 125, ".1uf": 125, "10uF": 125, "22nf": 125, "10nf": 125, "22-23C": 85 } },
 
-  "field": { "always": ["U82", "U65"], "always_name": "5 V supplies", "each": ["PORT_{n}_DATA_1", "PORT_{n}_DATA_2"] }
+  "emi": { "distance_m": 3,
+    "limit": { "name": "FCC limit, home use", "source": "https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-B/section-15.109", "steps": [[30, 88, 40], [88, 216, 43.5], [216, 960, 46]] },
+    "sources": { "5 V supplies": 1.1 }, "others": "Encoder signals" }
 }

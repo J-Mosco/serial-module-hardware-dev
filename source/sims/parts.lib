@@ -102,15 +102,20 @@ Bq 17 9 I=0.0062*tanh(V(1,9)+V(2,9)+V(27,9)+V(28,9))
 .ends
 
 * ---- step-down converter. TI SLUSEF6C: 0.6 V feedback, 1.1 MHz, loss fitted to the 24 V to 5 V efficiency curve (fig 7-2, FPWM) ----
+* The switch node moves in a straight 3.8 ns ramp (3 ns from 10 to 90%), an estimate: the datasheet does not say. Ringing after each edge is not modelled.
+* vin is the input voltage with the switching spikes filtered off, as the chip does before it sets the duty cycle.
 * ctl holds the average output of the switch, so the operating point is already the steady state. Switching starts at t=0.
 .subckt LMR51420YFDDCR 1 2 3 4 5 6
 Ben en 0 V=0.5+0.5*tanh((V(5,1)-1.2)*12)
 Berr err 0 V=0.98*V(3,1)*(0.5+0.5*tanh(2000*(0.6-V(4,1))))
 Rboot 6 2 1k
+Evi vi 0 3 1 1
+Rvi vi vin 1k
+Cvi vin 0 1n
 Rc err ctl 1k
 Cc ctl 0 1u
 Bt tri 0 V=acos(0.999999*cos(6911503.8*time))/3.14159265
-Bsw sw 0 V=time>0 ? V(3,1)*(0.5+0.5*tanh((V(ctl)/V(3,1)-V(tri))*150)) : V(ctl)
+Bsw sw 0 V=time>0 ? V(3,1)*min(1,max(0,0.5+(V(ctl)/V(vin)-V(tri))*120)) : V(ctl)
 Bi i 0 V=V(en)*(V(sw)-V(2,1))/0.08
 Bo 1 2 I=V(i)
 Bin 3 1 I=V(i)*V(sw)/V(3,1)
