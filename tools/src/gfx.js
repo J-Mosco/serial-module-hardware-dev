@@ -49,9 +49,9 @@ float cut(){ ivec2 c=ivec2(floor((vB+1.)/hc)),z=textureSize(hg,0); if(c.x<0||c.y
 export const LIGHT = `
 uniform float dim,shadeOn; uniform sampler2D shade; uniform vec2 size;
 vec3 light(vec3 c,vec3 n,vec3 w,float gloss,float shine,float occ){ vec3 v=normalize(cameraPosition-w); if(dot(n,v)<0.) n=-n; float d=max(dot(n,normalize(vec3(-.45,.85,.35))),0.)+.35*max(dot(n,normalize(vec3(.3,-.9,-.3))),0.); vec3 r=reflect(-v,n); float s=pow(max(dot(r,normalize(vec3(-.35,.75,-.55))),0.),gloss)+.5*pow(max(dot(r,normalize(vec3(.6,.7,.1))),0.),gloss*1.6); return c*(.42+.66*d)*occ+shine*s*occ*mix(vec3(1.),c*1.6,.55); }`;
-// what a sim paints on both faces of the board: one number per spot, as a colour. role: 0 board, 1 copper, 2 a net picked out
+// what a sim paints on the board. sim 1, heat: one number per spot, as a colour. sim 2, noise: the board steps back, the shells show the field. role: 0 board, 1 copper, 2 a net picked out
 const PAINT = `uniform float sim,role; uniform sampler2D ramp,heat0,heat1;
-vec3 paint(vec3 c,float k,vec2 b,float up){ if(role>1.5) return c; float l=dot(c,vec3(.3,.55,.15)),t=(up>0.?texture2D(heat1,b/size):texture2D(heat0,b/size)).r; return texture2D(ramp,vec2(t*.996+.002,.5)).rgb*(.76+.5*l); }`;
+vec3 paint(vec3 c,float k,vec2 b,float up){ if(role>1.5) return c; float l=dot(c,vec3(.3,.55,.15)); if(sim>1.5) return vec3(l*.34+.02); float t=(up>0.?texture2D(heat1,b/size):texture2D(heat0,b/size)).r; return texture2D(ramp,vec2(t*.996+.002,.5)).rgb*(.76+.5*l); }`;
 const NEAR = `float occ(vec2 b){ return mix(1.,texture2D(shade,b/size).r,shadeOn); }`;
 
 // one material for every flat thing. lit: 0 plain colour, 1 lit. hot: the net to brighten. key: stencil role.
@@ -149,3 +149,22 @@ const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); export con
 const tex = (a, w, h, fmt) => { const t = new THREE.DataTexture(a, w, h, fmt); t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; return t };
 export const rampTex = k => tex(new Uint8Array(Array.from({ length: 256 }, (_, i) => [...rampAt(k, i / 255), 255]).flat()), 256, 1, THREE.RGBAFormat);
 export const faceTex = (a, nx, ny) => tex(a, nx, ny, THREE.RedFormat);
+// The stored field has 255 steps. Away from the copper it is smooth, so the steps are smoothed out there; close to it nothing is touched.
+function soften(a, v) { const n = a.length, sx = 1, sy = v.nx, sz = v.nx * v.ny, w = Float32Array.from({ length: v.nz }, (_, k) => { const z = v.z0 + (k + .5) * v.d, h = Math.max(z - TOP, -z); return Math.min(1, Math.max(0, (h - 1.2) / 2.5)) }); let A = Float32Array.from(a), B = new Float32Array(n); for (let pass = 0; pass < 2; pass++) for (const s of [sx, sy]) { for (let i = 0; i < n; i++) { const t = w[(i / sz) | 0], x = s == 1 ? i % sy : ((i % sz) / sy) | 0, m = s == 1 ? v.nx : v.ny; B[i] = !t || !x || x == m - 1 ? A[i] : A[i] * (1 - t / 2) + (A[i - s] + A[i + s]) * t / 4 } [A, B] = [B, A] } const H = new Uint16Array(n), f = THREE.DataUtils.toHalfFloat, T = softTable ??= Uint16Array.from({ length: 4081 }, (_, i) => f(i / 4080)); for (let i = 0; i < n; i++) H[i] = T[Math.round(A[i] * 16)]; return H }
+let softTable = null;
+// The field as nested shells, each one a fixed step stronger than the last.
+export function volume(d) {
+  const u = { vol: { value: null }, lo: { value: new THREE.Vector3() }, sz: { value: new THREE.Vector3(1, 1, 1) }, bd: { value: new THREE.Vector4() }, steps: { value: 7 }, ramp: U.ramp, op: { value: 1 } };
+  const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false, uniforms: u, vertexShader: 'varying vec3 vW; void main(){ vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+    fragmentShader: `precision highp sampler3D; uniform sampler3D vol; uniform sampler2D ramp; uniform vec3 lo,sz; uniform vec4 bd; uniform float steps,op; varying vec3 vW;
+    float F(vec3 w){ vec3 q=(w-lo)/sz; return texture(vol,q.xzy).r; } vec3 C(float s){ return texture2D(ramp,vec2(s*.996+.002,.5)).rgb; }
+    void main(){ vec3 o=cameraPosition,r=normalize(vW-o),a=(lo-o)/r,b=(lo+sz-o)/r,p=min(a,b),q=max(a,b); float t0=max(max(p.x,p.y),max(p.z,0.)),t1=min(q.x,min(q.y,q.z)); if(t1<=t0) discard;
+      for(int i=0;i<2;i++){ float y=i==0?${TOP}:0.; if((i==0)==(r.y<0.)){ float t=(y-o.y)/r.y; vec2 g=(o+r*t).xz; if(t>t0&&t<t1&&g.x>bd.x&&g.y>bd.y&&g.x<bd.z&&g.y<bd.w)t1=t; } }
+      const int N=110; float dt=(t1-t0)/float(N),was=F(o+r*t0),A=0.; vec3 c=vec3(0.);
+      for(int i=1;i<=N;i++){ float t=t0+dt*float(i),s=F(o+r*t),n0=floor(min(was,s)*steps),n1=floor(max(was,s)*steps);
+        if(n1>n0){ vec3 w=o+r*(t-dt*.5),g=vec3(F(w+vec3(1.,0.,0.))-F(w-vec3(1.,0.,0.)),F(w+vec3(0.,1.,0.))-F(w-vec3(0.,1.,0.)),F(w+vec3(0.,0.,1.))-F(w-vec3(0.,0.,1.))); g=normalize(g+1e-6); float f=1.-abs(dot(g,r)),k=n1/steps,e=min(min(min(w.x-lo.x,lo.x+sz.x-w.x),min(w.z-lo.z,lo.z+sz.z-w.z)),min(w.y-lo.y,lo.y+sz.y-w.y)),al=(.05+.34*f*f)*(.55+.75*k)*smoothstep(0.,5.,e); c+=(1.-A)*al*(C(k)*(.8+.5*max(-g.y,0.))+.06); A+=(1.-A)*al; if(A>.97) break; }
+        was=s; }
+      if(A<.004) discard; gl_FragColor=vec4(c/A,A*op); }` })); m.frustumCulled = false; m.renderOrder = 600; m.visible = false;
+  let t3 = null; m.fill = (a, v, root, levels) => { a = soften(a, v); if (!t3) { t3 = new THREE.Data3DTexture(a, v.nx, v.ny, v.nz); t3.format = THREE.RedFormat; t3.type = THREE.HalfFloatType; t3.minFilter = t3.magFilter = THREE.LinearFilter; t3.unpackAlignment = 1; u.vol.value = t3 } t3.image.data = a; t3.needsUpdate = true; u.steps.value = levels; u.lo.value.set(v.x0 + root.x, v.z0, v.y0 + root.z); u.sz.value.set(v.nx * v.d, v.nz * v.d, v.ny * v.d); u.bd.value.set(d.e[0] + root.x, d.e[1] + root.z, d.e[2] + root.x, d.e[3] + root.z); m.scale.copy(u.sz.value); m.position.copy(u.lo.value).addScaledVector(u.sz.value, .5) };
+  m.u = u; return m;
+}

@@ -8,8 +8,8 @@ geo=dict(box=[0,0,W_,L_],outline=[[[0,0],[W_,0],[W_,L_],[0,L_]]],layers=['F.Cu',
     pads=[['U1','1','SIG',20,30,0,['F.Cu'],sq(20,30)],['U1','2','GND',18,30,0,['F.Cu'],sq(18,30)],['U2','1','SIG',80,30,0,['F.Cu'],sq(80,30)],['U2','2','GND',82,30,0,['F.Cu'],sq(82,30)]],parts={'U1':dict(side=0,at=[19,30]),'U2':dict(side=0,at=[81,30])})
 json.dump(geo,open(T+'/geo.json','w')); json.dump({},open(T+'/source/sims/setup.json','w'))
 node=lambda r,p:f'<node ref="{r}" pin="{p}"/>'; open(T+'/net.xml','w').write('<export><components>'+''.join(f'<comp ref="{r}"><value>x</value><sheetpath names="/"/></comp>' for r in('U1','U2'))+f'</components><nets><net name="SIG">{node("U1",1)}{node("U2",1)}</net><net name="GND">{node("U1",2)}{node("U2",2)}</net></nets></export>')
-here=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,here); sys.argv=['emi.py',T,T+'/geo.json',T+'/net.xml',T+'/run',T+'/e.npz']; M=runpy.run_path(here+'/emi.py'); f=M['solve'].__globals__; f['vz']=np.array([1.6+u for u in (2,3,5,10)]+[-5.]); f['prepare']()
-B,N,it,lost=f['solve'](['U1.1','U1.2','U2.1','U2.2'],np.array([-1.,1.,1.,-1.])); B=np.sqrt((B**2).sum(0)); vx,vy,vz,Z=f['vx'],f['vy'],f['vz'],f['Z']
+here=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,here); sys.argv=['emi.py',T,T+'/geo.json',T+'/net.xml',T+'/run',T+'/e.npz']; M=runpy.run_path(here+'/emi.py'); f=M['solve'].__globals__; g=f['Grid'](f['vx'],f['vy'],np.array([1.6+u for u in (2,3,5,10)]+[-5.])); f['FACES'][:]=[g]; f['SPACE'][:]=[]; f['prepare']()
+B,N,it,lost=f['solve'](['U1.1','U1.2','U2.1','U2.2'],np.array([[-1.],[1.],[1.],[-1.]])); N=N[...,0]; B=np.sqrt((B[0][0]**2).sum(0)); vx,vy,vz,Z=g.x,g.y,g.z,f['Z']
 
 # ---- close by: 1 A in the track. The plane should answer with a mirror image of the track ----
 def wire(a,b,p):                                             # uT at p from 1 A along the straight line a to b

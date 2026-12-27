@@ -15,7 +15,7 @@ outputs/                everything else is made by the tools
 
 ```
 python outputs.py path/to/repo    gerbers, schematic, 3D model, assembly files
-sims/run.sh path/to/repo          solves the sims, about 30 minutes for the serial module
+sims/run.sh path/to/repo          solves the sims, about an hour for the serial module
 ./build.sh path/to/repo           the 3D view
 ```
 

@@ -1,8 +1,8 @@
 # The whole schematic as one SPICE circuit, solved for every setting.   circuit.py repo net.xml geometry.json out_dir [type:count ...]
-import sys,os,re,json,collections,subprocess as sp,concurrent.futures as cf,xml.etree.ElementTree as ET
+import sys,os,re,json,collections,multiprocessing as mp,subprocess as sp,concurrent.futures as cf,xml.etree.ElementTree as ET
 import numpy as np
 repo,netfile,geo,out=sys.argv[1:5]; only=sys.argv[5:]; S=json.load(open(repo+'/source/sims/setup.json')); lib=open(repo+'/source/sims/parts.lib').read(); C=S['circuit']; os.makedirs(out,exist_ok=True)
-BAND=(30e6,500e6)                                            # Hz: what the EMI sim needs
+BAND=(30e6,6e9); NB=46; STEP=float(os.environ.get('STEP',.0997123)); KEEP=os.environ.get('RAW'); MP=mp.get_context('fork'); DESK=MP.Semaphore(8)      # Hz: what the EMI sim needs, in this many bands. STEP in ns: .4 is four times faster and fine below 400 MHz. An odd number, so that steps never end right beside a clock edge: the solver cannot take the sliver in between. RAW = a folder: keep the waveforms there, or read them if they are there already
 NG=os.environ.get('NGSPICE','ngspice'); GROUND=S.get('ground','GND')
 
 # ---- the netlist ----
@@ -79,7 +79,7 @@ def drives(t,n):
                 k=k.replace('{power}','{'+o.get('power','')+'}'); k=re.sub(r'\{(\w+)\}',lambda m:str(i) if m[1]=='n' else C['lists'][m[1]][i-1],k); D[k]=v
         put(C.get('active',{})); [put(C['send'][str(p)]) for p in o.get('send',[])]; [put(C['receive'][str(p)]) for p in o.get('receive',[])]; put(o.get('drive',{}))
     return D
-def deck(t,n):
+def deck(t,n,step):
     o=S['type']['options'][t]; settle=1e-6; win=C.get('window_ns',10000)*1e-9; T=settle+win; L=[f'* {S.get("name","board")}: {o["name"]}, {n} in use',lib,'\n* ---- the board, from the KiCad netlist ----',*body,'\n* ---- supplies and settings ----']; fed=[]
     ext={}
     def outside(k): 
@@ -105,35 +105,49 @@ def deck(t,n):
             L.append(f'Xp{i}_{j} {" ".join(q for q in a if "=" not in q)} {w[0]} {" ".join(q for q in a if "=" in q)}')
     V=[node[x] for x in full if x in touch and node[x]!='0']; G={node[net(k)]:v for k,v in {**C['supplies'],**C.get('guess',{})}.items()}; G.update({b:(v if isinstance(v,(int,float)) else 0) for k,v in drives(t,n).items() if not k.startswith('ENC_') for b in [node[net(k)]] if not isinstance(v,str) or v[0]!='+'})
     L.append('.nodeset '+' '.join(f'v({b})={v}' for b,v in G.items())+' '+' '.join(f'v({m[3]}_)={G[node[m[2]]]}' for m in meters if node[m[2]] in G)+' '+' '.join(f'v({q})={G[node[n]]}' for n,q,_ in rails if node[n] in G))
-    L+=[f'\n.options rshunt=1e9 {os.environ.get("TOL","reltol=5e-3 abstol=1e-6 vntol=1e-3 trtol=20")} method=gear itl1=2000 itl4=60','.save '+' '.join(f'v({v})' for v in V)+' '+' '.join(f'i(v{m[3]})' for m in meters)+' '+' '.join(f'i(vd_{b})' for _,b,_ in fed)+' '+' '.join(f'i(vs_{node[net(k)]})' for k in C['supplies']),f'.tran 1n {T*1e9:.1f}n {settle*1e9:.0f}n {os.environ.get("STEP",".4")}n','.end']
+    L+=[f'\n.options rshunt=1e9 {os.environ.get("TOL","reltol=5e-3 abstol=1e-6 vntol=1e-3 trtol=20")} method=gear itl1=2000 itl4=60','.save '+' '.join(f'v({v})' for v in V)+' '+' '.join(f'i(v{m[3]})' for m in meters)+' '+' '.join(f'i(vd_{b})' for _,b,_ in fed)+' '+' '.join(f'i(vs_{node[net(k)]})' for k in C['supplies']),f'.tran 1n {T*1e9:.1f}n {settle*1e9:.0f}n {step:.7f}n','.end']
     return '\n'.join(L),fed,settle,win
+def split(I,fr):                                            # a setting's pin currents as a mix of a few patterns: I = U @ C. Every band counts the same, so the quiet ones are kept too
+    ed=np.geomspace(*BAND,NB+1); bn=np.clip(np.searchsorted(ed,fr,'right')-1,0,NB-1); e=np.array([(abs(I[:,bn==b])**2).sum() for b in range(NB)])+1e-30; G=np.zeros((len(I),)*2)
+    for b in range(NB): x=I[:,bn==b]; x=np.c_[x.real,x.imag]; G+=(x@x.T)/e[b]
+    w,U=np.linalg.eigh(G); U=U[:,::-1][:,:256].astype(np.float32); C_=np.empty((U.shape[1],I.shape[1]),np.complex64); u=np.ascontiguousarray(U.T); C_.real=u@I.real.copy(); C_.imag=u@I.imag.copy(); p=abs(C_)**2
+    miss=1-np.cumsum(np.array([p[:,bn==b].sum(1) for b in range(NB)]),1)/e[:,None]; m=int(np.argmax(np.r_[miss.max(0)<.02**2,True]))+1; m=min(m,U.shape[1]); return U[:,:m],C_[:m],np.sqrt(max(miss[:,m-1].max(),0))
 def raw(f):
-    b=open(f,'rb').read(); i=b.index(b'Binary:\n'); h=b[:i].decode(); nv=int(re.search(r'No\. Variables:\s*(\d+)',h)[1]); names=[l.split()[1].lower() for l in h[h.index('Variables:\n',h.index('No. Points'))+11:].strip().splitlines()]; d=np.frombuffer(b[i+8:],float); return names,d[:len(d)//nv*nv].reshape(-1,nv).T
+    m=np.memmap(f,np.uint8,'r'); h=bytes(m[:1<<20]); i=h.index(b'Binary:\n'); h=h[:i].decode(); nv=int(re.search(r'No\. Variables:\s*(\d+)',h)[1]); names=[l.split()[1].lower() for l in h[h.index('Variables:\n',h.index('No. Points'))+11:].strip().splitlines()]; d=m[i+8:]; n=len(d)//(8*nv); d=np.array(d[:n*8*nv].view('<f8').reshape(n,nv),np.float64).T; return names,d[:,np.r_[True,np.diff(d[0])>0]]
 
 def run(job):
-    t,n=job; tag=f'{t}-{n}'; f=f'{out}/{tag}'; text,fed,settle,win=deck(t,n); open(f+'.cir','w').write(text)
-    p=sp.run([NG,'-b','-r',f+'.raw',f+'.cir'],stdin=sp.DEVNULL,capture_output=True,text=True,timeout=float(os.environ.get('LIMIT',900)),env={**os.environ,'OMP_NUM_THREADS':'1'}); log=p.stdout+p.stderr; open(f+'.log','w').write(log)
-    try: names,d=raw(f+'.raw')
-    except Exception as e: raise RuntimeError(f'{tag}: ngspice failed: {log[-900:]}')
-    os.remove(f+'.raw'); t0=d[0]; ix={k:i for i,k in enumerate(names)}; NS=1<<15; g=settle+np.arange(NS)*win/NS; fr=np.arange(NS//2+1)/win; keep=(fr>=BAND[0])&(fr<=BAND[1])
-    if t0[-1]<settle+win*.98: raise RuntimeError(f'{tag}: stopped at {t0[-1]*1e6:.2f} us: {log[-600:]}')
+    t,n=job; tag=f'{t}-{n}'; f=f'{out}/{tag}'; w=f'{KEEP}/{tag}.raw' if KEEP else f+'.raw'; have_=KEEP and os.path.exists(w)
+    for step in (STEP,STEP*.9371,STEP*.8713):                   # now and then the solver trips over one exact moment. Slightly other steps walk past it
+        text,fed,settle,win=deck(t,n,step); open(f+'.cir','w').write(text)
+        if have_: break
+        p=sp.run([NG,'-b','-r',w+'_',f+'.cir'],stdin=sp.DEVNULL,capture_output=True,text=True,timeout=float(os.environ.get('LIMIT',14400)),env={**os.environ,'OMP_NUM_THREADS':'1'}); log=p.stdout+p.stderr; open(f+'.log','w').write(log)
+        if not p.returncode and 'aborted' not in log: os.rename(w+'_',w); break
+        print(f'{tag}: step {step:g} ns failed: {(re.findall("Timestep too small.*",log) or [log[-300:]])[0]}',flush=True)
+    else: raise RuntimeError(f'{tag}: ngspice failed')
+    with DESK: r=read(tag,f,w,fed,settle,win)
+    if not KEEP: os.remove(w)
+    return r
+metered={r+'.'+p for r,p,_,_ in meters}
+def read(tag,f,w,fed,settle,win):
+    names,d=raw(w); t0=d[0]; step=float(np.median(np.diff(t0))); ix={k:i for i,k in enumerate(names)}; NS=1<<18; g=settle+np.arange(NS)*win/NS; fr=np.arange(NS//2+1)/win; keep=(fr>=BAND[0])&(fr<=BAND[1]); fix=np.sqrt(2)/NS/np.sinc(np.minimum(fr[keep]*step,.6))**2      # straight lines between the solver's steps lose some of the top end: put it back
+    if t0[-1]<settle+win*.98: raise RuntimeError(f'{tag}: stopped at {t0[-1]*1e6:.2f} us')
     I={}; mean=lambda k:np.trapezoid(d[ix[k]],t0)/(t0[-1]-t0[0])
-    def wave(i): x=np.interp(g,t0,i); e=np.interp(settle+win,t0,i)-x[0]; return (np.fft.rfft(x-e*np.arange(NS)/NS)[keep]*np.sqrt(2)/NS).astype(np.complex64)      # each line of the spectrum, RMS amps. A slow drift over the window is taken out first
+    def wave(i): x=np.interp(g,t0,i); e=np.interp(settle+win,t0,i)-x[0]; return (np.fft.rfft(x-e*np.arange(NS)/NS)[keep]*fix).astype(np.complex64)      # each line of the spectrum, RMS amps. A slow drift over the window is taken out first
     P=collections.defaultdict(float); integ=lambda a,b:np.trapezoid(a*b,t0)/(t0[-1]-t0[0]); vv=lambda x:d[ix[f'v({node[x]})']] if node[x]!='0' else 0*t0
     for ref,pin,x,m in meters:
         i=d[ix[f'i(v{m})']]; P[ref]+=integ(i,vv(x)); I[ref+'.'+pin]=wave(i)
-        if ref[0] in 'RCL' and not ref[1:2].isalpha() and comp[ref]['value'] and len(pins[ref])==2 and '2' in pins[ref] and ref+'.2' not in {r+'.'+p for r,p,_,_ in meters}: I[ref+'.2']=-I[ref+'.1']; r0={'C':.3 if num(comp[ref]['value'])>5e-5 else .005,'L':.04}.get(ref[0]); P[ref]=integ(i,i)*r0 if r0 else integ(i,vv(x)-vv(pins[ref]['2']))   # coils and capacitors only heat through their resistance
+        if ref[0] in 'RCL' and not ref[1:2].isalpha() and comp[ref]['value'] and len(pins[ref])==2 and '2' in pins[ref] and ref+'.2' not in metered: I[ref+'.2']=-I[ref+'.1']; r0={'C':.3 if num(comp[ref]['value'])>5e-5 else .005,'L':.04}.get(ref[0]); P[ref]=integ(i,i)*r0 if r0 else integ(i,vv(x)-vv(pins[ref]['2']))   # coils and capacitors only heat through their resistance
        
     for a,b,src in fed:                                        # a chip output that was set from outside: put its current on that chip's pin
         i=d[ix[f'i(vd_{b})']]
         if a in chip: r,p=chip[a]; k=r+'.'+p; I[k]=I.get(k,0)+(wave(i) if src is None else -wave(i))
     supply={k:-mean(f'i(vs_{node[net(k)]})')*v for k,v in C['supplies'].items()}
     volts={x:float(np.trapezoid(d[ix[f'v({node[x]})']],t0)/(t0[-1]-t0[0])) for x in full if x in touch and node[x]!='0'}
-    np.savez(f+'.npz',f=fr[keep],pins=list(I),I=np.array(list(I.values())),nets=list(volts),V=list(volts.values()),parts=list(P),P=np.array(list(P.values())),supply=json.dumps(supply))
+    pin=list(I); U,C_,_=split(np.array(list(I.values())),fr[keep]); np.savez(f+'.npz',f=fr[keep],pins=pin,U=U,C=C_,nets=list(volts),V=list(volts.values()),parts=list(P),P=np.array(list(P.values())),supply=json.dumps(supply))
     return tag,supply,sum(P.values()),max(P,key=P.get),max(P.values()),len(t0)
 jobs=[(t,n) for t in S['type']['options'] for n in range(S['count']['max']+1)]
 if only: jobs=[(x.split(':')[0],int(x.split(':')[1])) for x in only]
 print(len(have),'parts simulated,',len(left),'left out:',' '.join(sorted(left)))
-with cf.ThreadPoolExecutor(min(len(jobs),max(1,(os.cpu_count() or 4)*3//4))) as e:
+with cf.ProcessPoolExecutor(min(len(jobs),max(1,(os.cpu_count() or 4)*3//4)),mp_context=MP) as e:
     for f in cf.as_completed([e.submit(run,j) for j in jobs]):
         t,s,p,m,mp,k=f.result(); print(f'{t:9} in {sum(s.values()):6.2f} W {({a:round(float(b),2) for a,b in s.items()})} on board {p:.2f} W, most {m} {mp:.3f} W, {k} steps',flush=True)
